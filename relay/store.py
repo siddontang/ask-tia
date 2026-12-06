@@ -60,17 +60,20 @@ class Store:
     USED = "coalesce(sum(extract(epoch from (coalesce(ended, beat) - started))), 0)"
 
     def usage(self, device):
-        """(this badge's seconds today, all badges' seconds today, badge has another live conversation)."""
-        mine, live = self.q(f"""select {self.USED}, count(*) filter (where ended is null and beat > now() - interval '30 seconds')
-                                from conversations where device = %s and started >= date_trunc('day', now())""", (device,), one=True)
+        """(this badge's seconds today, all badges' seconds today)."""
+        mine = self.q(f"select {self.USED} from conversations where device = %s and started >= date_trunc('day', now())", (device,), one=True)[0]
         total = self.q(f"select {self.USED} from conversations where started >= date_trunc('day', now())", one=True)[0]
-        return float(mine), float(total), live > 0
+        return float(mine), float(total)
 
     def start(self, device, lang):
+        """A new conversation for this badge; it ends any other one the badge still has (one at a time: a badge that
+        reconnects takes over, and a copied secret can't run conversations in parallel)."""
+        self.q("update conversations set ended = now() where device = %s and ended is null", (device,))
         return self.q("insert into conversations (device, lang) values (%s, %s) returning id", (device, lang), one=True)[0]
 
     def beat(self, conv):
-        self.q("update conversations set beat = now() where id = %s", (conv,))
+        """Returns False if the conversation was ended elsewhere (the badge started another one)."""
+        return bool(self.q("update conversations set beat = now() where id = %s and ended is null returning id", (conv,)))
 
     def end(self, conv):
         self.q("update conversations set ended = now() where id = %s and ended is null", (conv,))

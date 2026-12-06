@@ -1,45 +1,86 @@
 # Ask Tia
 
-A badge app: talk to Tia, TiDB's mascot, and she answers TiDB questions in her own voice, in the language picked on the badge
-(Auto = English unless you ask in another language; or English, 中文, 日本語).
+A voice app for the [Sugarat](https://github.com/SDGOODS/SDGOODS-ESP32S3) ESP32-S3 round badge: tap Tia, TiDB's mascot,
+ask her anything about TiDB and TiDB Cloud, and she answers out loud, with captions, from the official TiDB docs.
 
-- `PROFILE.md` — Tia's character (the source for prompts and voice). `DESIGN.md` — the design.
-- `kb/` — the knowledge base: `chunk.py` picks and cuts the pingcap/docs checkout, `build.py` writes one file per doc to the
-  tia-kb TiDB Cloud Filesystem and the search index (pgvector + full text) to the `tia_kb` database, `search.py` hybrid search,
-  `eval.py` a fixed question set.
-- `relay/` — the cloud relay (`server.py`, protocol in its docstring) the badge talks to: device check, GPT-Live with Tia's
-  voice, knowledge-base lookups via delegation. `badge_sim.py` plays a recorded question as if it were the badge.
-  Deployed at https://ask-tia-relay.vercel.app (`relay/deploy.py`).
+- Speak, or tap one of the suggested questions; after each answer she suggests a few follow-ups.
+- Language pill at the top: Auto (English unless you ask in another language), English, 中文, 日本語.
+- Any Sugarat badge with the app installed can use it: the badge registers itself the first time it goes online.
+- Side button pauses; swipe down for volume and Exit; the screen dims after 30 s idle and turns off after 60 s.
 
-All settings and secrets live in `~/.tia/.env` (never in this repo).
+```
+badge  ──WebSocket──▶  relay (relay/)  ──▶  OpenAI GPT-Live (Tia's voice)
+ mic/speaker/screen      sign-in, limits,   ──▶  knowledge base: Postgres with pgvector + full text
+                         doc lookups, stats       (built from pingcap/docs by kb/)
+```
 
-    git clone --depth 1 https://github.com/pingcap/docs.git pingcap-docs
-    python3 -m venv .venv && .venv/bin/pip install aiohttp "psycopg[binary]"
-    set -a; source ~/.tia/.env; set +a
-    python3 kb/chunk.py pingcap-docs > kb/chunks.jsonl && .venv/bin/python kb/build.py kb/chunks.jsonl   # update the KB
-    .venv/bin/python kb/eval.py
-    .venv/bin/python relay/badge_sim.py wss://ask-tia-relay.vercel.app/badge relay/q4_16k.pcm out.wav
-    VERCEL_TOKEN=... VERCEL_TEAM_ID=... python3 relay/deploy.py                                          # deploy the relay
+| Directory | What it is |
+| --- | --- |
+| `badge/` | The badge firmware (ESP-IDF 5.5.4). `main/apps/ask_tia.cc` is the screen, `components/tia_link/` the relay link. |
+| `relay/` | The cloud relay (Python, aiohttp). Protocol in the docstring of `server.py`. |
+| `kb/` | Builds the knowledge base from a pingcap/docs checkout. |
+| `PROFILE.md` | Tia's character: persona, voice design, pronunciation rules. The prompts in `relay/prompts.py` follow it. |
 
-## Badge app (`badge/`)
+## Relay
 
-Firmware for the Sugarat (SDGOODS) ESP32-S3 round badge, built on the SDGOODS app template (Apache-2.0, see
-`badge/LICENSING.md`; SDGOODS names are trademarks, see `badge/TRADEMARK.md`). `components/tia_link/` talks to the relay;
-`main/apps/` is the screen (Tia, captions, tappable questions). Launcher app id `tidb.tia`, installed as the launcher's
-second app after TiDB Companion.
+Needs an OpenAI API key with GPT-Live access, a GPT-Live voice designed from the description in `PROFILE.md`, and a
+Postgres database with pgvector (TiDB Cloud Starter with PostgreSQL compatibility works). Settings come from the
+environment (keep them in a file outside the repo, e.g. `~/.tia/.env`):
 
-    badge/tools/build.sh                                            # -> badge/build/ask_tia.bin (reads ~/.tia/.env)
-    esptool read_flash 0x0 0x2000000 backup.bin                     # full backup first
-    python3 badge/tools/install_slot.py --port /dev/cu.usbmodem101  # write into launcher slot app_01 (re-run to update)
-    python3 badge/tools/serial_log.py                               # device log; badge/tools/drive.py = taps + screenshots
+| Variable | |
+| --- | --- |
+| `OPENAI_API_KEY`, `TIA_VOICE_ID` | GPT-Live and Tia's voice |
+| `TIA_DATABASE_URL` | Postgres: the knowledge base, badges, usage and questions (tables are created on first use) |
+| `TIA_MASTER_KEY` | 64 hex characters; every badge's secret is derived from it. Changing it signs every badge out (they re-register). |
+| `TIA_DEVICE_DAILY_MIN` (30), `TIA_SERVICE_DAILY_MIN` (400), `TIA_CONVERSATION_MIN` (10) | Talk-time limits: per badge per day, for the whole service per day (UTC), per conversation |
+| `TIA_REGISTER_PER_HOUR` (5) | New badges per IP address per hour |
+| `TIA_IDLE_S` (60), `TIA_START_LANG` (`en`), `OPENAI_LIVE_MODEL`, `TIA_QUERY_MODEL`, `PORT` | Optional |
 
-`build.sh` compiles the badge's device id and secret (`TIA_DEVICE_ID`, `TIA_DEVICE_SECRET`) into the image, so never share
-`badge/build/`. The relay knows each badge by `TIA_DEVICES`; change a badge's secret there to lock out a lost badge.
+```
+python3 -m venv .venv && .venv/bin/pip install -r relay/requirements.txt
+set -a; source ~/.tia/.env; set +a
 
-On the badge: tap Tia to talk, tap a question to ask it, tap the pill at the top to change language (kept across
-restarts), side button pauses, swipe down for volume and Exit. The screen dims after 30 s idle and turns off after 60 s;
-a tap or the side button wakes it. `badge/tools/extend_font.py` adds glyphs (Japanese kanji, kana) to the screen font.
+# knowledge base (incremental; re-run after the docs change)
+git clone --depth 1 https://github.com/pingcap/docs.git pingcap-docs
+python3 kb/chunk.py pingcap-docs > kb/chunks.jsonl && .venv/bin/python kb/build.py kb/chunks.jsonl
+.venv/bin/python kb/eval.py                                   # eyeball the top hits for a fixed question set
 
-Relay settings: `TIA_PITCH_ST` (semitones, default 0), `TIA_START_LANG` (Auto starter questions, `en`), `TIA_IDLE_S` (60).
-Tia says TiDB as "Tie-D-B": the relay gives her that respelling and turns it back into TiDB in captions
-(`relay/pron_eval.py` scores pronunciation with an audio model).
+.venv/bin/python relay/server.py                              # ws://127.0.0.1:8080/badge
+.venv/bin/python relay/sim.py ws://127.0.0.1:8080/badge ask "What is TiDB?"   # act as a badge
+.venv/bin/python relay/stats.py 30                            # badges, usage, most asked questions
+```
+
+`relay/Dockerfile` runs it anywhere that keeps WebSockets open; `relay/deploy.py` deploys it to Vercel as a container.
+
+**Which badges can use it.** A badge registers with its factory UUID and MAC address and gets its own secret, which it
+keeps in NVS; after that it signs in with HMAC challenge-response. Sugarat badges have no hardware attestation, so this
+keeps out casual use but not someone who imitates the protocol: the talk-time limits are what bound the cost. To shut
+out one badge, set `blocked = true` on its row in `devices`; to make it register again, increase its `gen`.
+
+**What is recorded.** For the statistics, the relay stores each badge's id, MAC, firmware version and last IP, the
+length of each conversation, and the text of each question that Tia looked up in the docs (transcribed by GPT-Live;
+the badge's microphone is open during a conversation, so this can include nearby speech). No audio is stored.
+
+**Pronunciation.** GPT-Live tends to spell TiDB out. Tia is handed the respelling "Tie-D-B" wherever she reads the name,
+and the captions turn it back into TiDB. `relay/pron_eval.py` scores how she says it with an audio model.
+
+## Badge
+
+```
+badge/tools/build.sh                         # -> badge/build/ask_tia.bin and launcher-cover.bin (ESP-IDF 5.5.4)
+esptool.py read_flash 0x0 0x2000000 backup.bin                    # keep a full backup first
+python3 badge/tools/install_slot.py --port /dev/cu.usbmodem101    # install into the launcher's next free slot
+python3 badge/tools/serial_log.py /dev/cu.usbmodem101 30          # device log; tools/drive.py: taps and screenshots
+```
+
+The image holds no secret. `TIA_RELAY_WS` at build time points the badge at your own relay (default
+`wss://ask-tia-relay.vercel.app/badge`). `install_slot.py` does by hand what the Sugarat launcher's installer does for
+apps from the platform store.
+`badge/tools/extend_font.py` adds glyphs (e.g. Japanese kanji) to the screen font.
+
+## License
+
+Code: Apache-2.0 (`LICENSE`). The badge platform layer comes from the SDGOODS template (Apache-2.0); see
+`badge/LICENSING.md`, `badge/NOTICE` and `badge/TRADEMARK.md` for its notices and third-party components.
+TiDB and TiDB Cloud are trademarks of PingCAP. Tia's artwork (`badge/assets`, `badge/main/tianyi/anime.z`) is not
+covered by the code license.

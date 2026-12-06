@@ -2,8 +2,9 @@
  * Ask Tia relay link: one WebSocket to the Ask Tia relay (relay/server.py), which runs Tia's voice
  * (GPT-Live) and the TiDB knowledge-base lookups.
  *
- * Protocol (see relay/server.py): the relay sends a challenge, the badge answers with
- * HMAC-SHA256(device secret, nonce), then {"t":"start"} opens a conversation. Audio both ways is
+ * Protocol (see relay/server.py): the relay sends a challenge; a new badge registers (its factory UUID and MAC) and
+ * keeps the secret the relay returns, a registered one answers with HMAC-SHA256(secret, nonce); then {"t":"start"}
+ * opens a conversation. Audio both ways is
  * binary PCM16 LE mono 16 kHz. The relay reports Tia's state and caption fragments as JSON.
  *
  * Without echo cancellation the microphone is muted (sent as silence) while Tia's voice plays, so
@@ -25,7 +26,7 @@ typedef enum {
     TIA_LINK_CONNECTING,  /* WebSocket and device check in progress */
     TIA_LINK_READY,       /* signed in to the relay */
     TIA_LINK_RETRYING,    /* lost or failed; retrying */
-    TIA_LINK_DENIED,      /* the relay does not know this badge; retrying slowly */
+    TIA_LINK_DENIED,      /* the relay refused this badge (blocked, or too many new badges); retrying slowly */
 } tia_link_phase_t;
 
 typedef enum {
@@ -35,11 +36,18 @@ typedef enum {
     TIA_SPEAKING,
 } tia_state_t;
 
+typedef enum {
+    TIA_LIMIT_NONE = 0,
+    TIA_LIMIT_BADGE_DAY,     /* this badge used today's minutes */
+    TIA_LIMIT_SERVICE_DAY,   /* the service used today's minutes */
+} tia_limit_t;
+
 typedef struct {
     bool open;
     tia_link_phase_t link;
     tia_state_t state;
     bool error;        /* the relay reported a voice-service error since the last start */
+    tia_limit_t limit; /* why the relay declined the last conversation; cleared when one starts */
     uint32_t revision; /* increments on every change */
 } tia_link_status_t;
 

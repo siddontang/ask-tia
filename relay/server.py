@@ -14,7 +14,7 @@ Badge protocol (one WebSocket, GET /badge):
                   {"t":"state","s":"listening|thinking|speaking|idle"}
                   {"t":"you","text":"..."} {"t":"tia","text":"..."}  caption fragments
                   {"t":"suggest","items":["...","...","..."]}  questions to offer for one tap
-                  {"t":"limit","why":"busy|device_day|service_day"}  no conversation now (see TIA_*_MIN)
+                  {"t":"limit","why":"device_day|service_day"}  no conversation now (see TIA_*_MIN)
                   {"t":"error","text":"..."}
 
 Environment: OPENAI_API_KEY, TIA_VOICE_ID, TIA_DATABASE_URL, TIA_MASTER_KEY (hex; derives every badge's secret).
@@ -136,8 +136,10 @@ class Conversation:
             await asyncio.sleep(15)
             if not self.open_: break
             try:
-                await db(store().beat, self.row)
-                mine, total, _ = await db(store().usage, self.device)
+                if not await db(store().beat, self.row):
+                    log.info("%s: conversation taken over by a newer one", self.device); self.row = None
+                    await self.close(); break
+                mine, total = await db(store().usage, self.device)
                 why = "device_day" if mine >= DEVICE_DAY_S else "service_day" if total >= SERVICE_DAY_S else None
                 if (why or time.time() - self.started > CONVERSATION_S) and self.state != "speaking":   # let her finish
                     log.info("%s: conversation ended by limit %s", self.device, why or "conversation")
@@ -301,8 +303,8 @@ async def badge(request):
 
     async def begin():
         """A new conversation, if this badge and the service are within today's limits."""
-        mine, total, busy = await db(store().usage, device)
-        why = "busy" if busy else "device_day" if mine >= DEVICE_DAY_S else "service_day" if total >= SERVICE_DAY_S else None
+        mine, total = await db(store().usage, device)
+        why = "device_day" if mine >= DEVICE_DAY_S else "service_day" if total >= SERVICE_DAY_S else None
         if why:
             log.info("%s: no conversation (%s)", device, why)
             await ws.send_str(json.dumps({"t": "limit", "why": why})); await ws.send_str(json.dumps({"t": "state", "s": "idle"}))

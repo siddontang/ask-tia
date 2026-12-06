@@ -58,24 +58,27 @@ constexpr const char* kLangName[kLangCount]={"Auto","English","中文","日本�
 struct Words {
     const char *pause_hint,*wifi_missing,*wifi_down,*wifi_retry,*wifi_setup,*wifi_setup_hint,*wifi_joining,*wifi_saved,
         *paused,*resume,*denied,*denied_hint,*reconnecting,*connecting,*wifi_ok,*tap_talk,*tap_talk_hint,*hiccup,
-        *hiccup_hint,*speaking,*thinking,*moment,*looking,*looking_hint,*listening,*listening_hint,*tap_question,*ask_or_tap;
+        *hiccup_hint,*speaking,*thinking,*moment,*looking,*looking_hint,*listening,*listening_hint,*tap_question,*ask_or_tap,
+        *limit_day,*limit_service,*limit_hint;
 };
 constexpr Words kWords[3]={
     {"Side button to pause","Wi-Fi not found","Wi-Fi unavailable","Retrying saved Wi-Fi","Set up Wi-Fi","Exit to Wi-Fi settings",
-     "Joining Wi-Fi","Using saved network","Paused","Tap to resume","Badge not registered","Check Ask Tia relay","Reconnecting",
+     "Joining Wi-Fi","Using saved network","Paused","Tap to resume","Ask Tia unavailable","Try again later","Reconnecting",
      "Connecting to Tia","Wi-Fi connected","Tap to talk","Ask Tia about TiDB","Voice hiccup","Try asking again","Speaking",
      "Thinking","One moment...","Looking it up","Checking TiDB docs","Listening","Ask me about TiDB","Tap a question",
-     "Ask me, or tap one"},
+     "Ask me, or tap one","Daily limit reached","Tia is resting today",
+     "Come back tomorrow"},
     {"按侧键暂停","找不到 Wi-Fi","Wi-Fi 连不上","正在重试已保存的 Wi-Fi","请设置 Wi-Fi","退出后去设置 Wi-Fi",
-     "正在连接 Wi-Fi","使用已保存的网络","已暂停","点一下继续","徽章未注册","请检查中转服务","正在重连",
+     "正在连接 Wi-Fi","使用已保存的网络","已暂停","点一下继续","Ask Tia 暂时不可用","请稍后再试","正在重连",
      "正在连接 Tia","Wi-Fi 已连接","点一下说话","问问 Tia 关于 TiDB 的事","语音出了点问题","请再问一次","正在说",
      "正在想","稍等一下…","正在查资料","正在查 TiDB 文档","正在听","问我 TiDB 的问题吧","点一个问题",
-     "直接问我，或点一个"},
+     "直接问我，或点一个","今天的额度用完了","Tia 今天休息了","明天再来吧"},
     {"サイドボタンで一時停止","Wi-Fiが見つかりません","Wi-Fiに接続できません","保存済みWi-Fiに再接続中","Wi-Fiを設定してね",
-     "終了してWi-Fiを設定","Wi-Fiに接続中","保存済みのネットワーク","一時停止中","タップで再開","未登録のバッジ",
-     "中継サーバーを確認","再接続中","Tiaに接続中","Wi-Fi接続済み","タップして話す","TiDBのことを聞いてね",
+     "終了してWi-Fiを設定","Wi-Fiに接続中","保存済みのネットワーク","一時停止中","タップで再開","Ask Tiaは利用できません",
+     "後でもう一度試してね","再接続中","Tiaに接続中","Wi-Fi接続済み","タップして話す","TiDBのことを聞いてね",
      "音声エラー","もう一度聞いてね","話しています","考え中","ちょっと待ってね…","調べています","TiDBのドキュメントを確認中",
-     "聞いています","TiDBについて聞いてね","質問をタップ","話すかタップしてね"},
+     "聞いています","TiDBについて聞いてね","質問をタップ","話すかタップしてね",
+     "今日の上限に達しました","Tiaは今日お休み","また明日ね"},
 };
 uint8_t lang=kAuto;
 const Words& words() {return kWords[lang==kChinese?1:lang==kJapanese?2:0];}
@@ -214,6 +217,9 @@ extern "C" void ask_tia_poll() {
     else if(link.link==TIA_LINK_DENIED){v.status=w.denied;v.hint=w.denied_hint;}
     else if(link.link!=TIA_LINK_READY){
         v.status=link.link==TIA_LINK_RETRYING?w.reconnecting:w.connecting;v.hint=w.wifi_ok;
+    }else if(link.state==TIA_IDLE&&link.limit!=TIA_LIMIT_NONE){
+        v.state=tianyi::State::Idle;v.hint=w.limit_hint;
+        v.status=link.limit==TIA_LIMIT_BADGE_DAY?w.limit_day:w.limit_service;
     }else if(link.state==TIA_IDLE){v.state=tianyi::State::Idle;v.status=w.tap_talk;v.hint=w.tap_talk_hint;}
     else if(link.error&&link.state==TIA_LISTENING){v.state=tianyi::State::Listening;v.status=w.hiccup;v.hint=w.hiccup_hint;}
     else if(link.state==TIA_SPEAKING){

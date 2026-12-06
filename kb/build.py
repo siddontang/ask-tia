@@ -1,8 +1,10 @@
-"""Write chunks to the tia-kb filesystem and (re)build the search index in TIA_DATABASE_URL.
+"""(Re)build the search index in TIA_DATABASE_URL (incremental) and, if TIA_FS_URL/TIA_FS_TOKEN are set, keep a readable
+copy of each doc in a TiDB Cloud filesystem.
    set -a; source ~/.tia/.env; set +a; .venv/bin/python kb/build.py kb/chunks.jsonl"""
-import concurrent.futures as cf, hashlib, json, os, sys, time, urllib.request
+import concurrent.futures as cf, hashlib, json, os, sys, time, urllib.parse, urllib.request
 import psycopg
-OPENAI = os.environ["OPENAI_API_KEY"]; FS = os.environ["TIA_FS_URL"].rstrip("/") + "/v1/fs"; FST = os.environ["TIA_FS_TOKEN"]
+OPENAI = os.environ["OPENAI_API_KEY"]
+FS, FST = (os.environ["TIA_FS_URL"].rstrip("/") + "/v1/fs", os.environ["TIA_FS_TOKEN"]) if os.environ.get("TIA_FS_URL") else (None, None)
 MODEL, DIM = "text-embedding-3-small", 512
 rows = [json.loads(l) for l in open(sys.argv[1])]
 # Search index: one row per chunk. Filesystem: one file per doc (the free FS allows 2000 files).
@@ -37,7 +39,6 @@ def embed(texts):
             if a == 4: raise
             time.sleep(2 ** a)
 
-import urllib.parse
 db = psycopg.connect(os.environ["TIA_DATABASE_URL"], autocommit=True)
 db.execute("create extension if not exists vector")
 db.execute(f"""create table if not exists chunks (
@@ -45,7 +46,7 @@ db.execute(f"""create table if not exists chunks (
   embedding vector({DIM}), tsv tsvector generated always as (to_tsvector('english', coalesce(title,'')||' '||coalesce(section,'')||' '||body)) stored)""")
 db.execute("create table if not exists fs_files (path text primary key, sha text not null)")
 fs_have = dict(db.execute("select path, sha from fs_files").fetchall())
-fs_todo = [d for d in docs.values() if fs_have.get(d["path"]) != d["sha"]]
+fs_todo = [d for d in docs.values() if FS and fs_have.get(d["path"]) != d["sha"]]
 row = db.execute("select vector_dims(embedding) from chunks where embedding is not null limit 1").fetchone()
 if row and row[0] != DIM:
     raise SystemExit(f"chunks.embedding is not vector({DIM}): drop table chunks and run again (re-embeds everything)")

@@ -15,9 +15,12 @@
 #include <string.h>
 
 #include "cJSON.h"
+#include "esp_app_desc.h"
 #include "esp_crt_bundle.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_mac.h"
+#include "esp_random.h"
 #include "esp_timer.h"
 #include "esp_websocket_client.h"
 #include "esp_wifi.h"
@@ -28,6 +31,8 @@
 #include "freertos/stream_buffer.h"
 #include "freertos/task.h"
 #include "mbedtls/md.h"
+#include "nvs.h"
+#include "nvs_flash.h"
 
 #include "sugarat_audio.h"
 #include "tia_config.h"
@@ -65,6 +70,8 @@ static int s_suggest_count;
 static uint32_t s_suggest_rev;
 static char s_ask[TIA_SUGGESTION_CAP];                    /* guarded by s_mux */
 static char s_lang[8] = "auto";                           /* guarded by s_mux */
+/* This badge with the relay: registered once, kept in NVS (namespace "asktia"). Used by the WebSocket task only. */
+static char s_device[48], s_secret[72], s_uuid[40], s_mac_text[18];
 
 /* Control task state. */
 static esp_websocket_client_handle_t s_ws;
@@ -101,6 +108,7 @@ static void set_state(tia_state_t st)
 {
     portENTER_CRITICAL(&s_mux);
     if (s_status.state != st) { s_status.state = st; s_status.revision++; }
+    if (st != TIA_IDLE && s_status.limit != TIA_LIMIT_NONE) { s_status.limit = TIA_LIMIT_NONE; s_status.revision++; }
     portEXIT_CRITICAL(&s_mux);
 }
 
@@ -246,20 +254,82 @@ static void end_caption(void)
     if (s_caption_open) { tianyi_captions_end(); s_caption_open = false; }
 }
 
+/* ---- identity ---------------------------------------------------------------------------------- */
+
+#define NVS_NS "asktia"
+
+static void nvs_text(const char *key, char *out, size_t cap)
+{
+    nvs_handle_t h; size_t len = cap; out[0] = 0;
+    if (nvs_open(NVS_NS, NVS_READONLY, &h) != ESP_OK) return;
+    if (nvs_get_str(h, key, out, &len) != ESP_OK) out[0] = 0;
+    nvs_close(h);
+}
+
+/* Writing flash needs a task whose stack is in internal RAM, and the link's tasks keep theirs in PSRAM: the
+ * credentials (s_device/s_secret, empty to forget them) are saved by a short-lived task. */
+static void save_task(void *arg)
+{
+    (void)arg;
+    nvs_handle_t h;
+    if (nvs_open(NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
+        if (s_device[0]) { nvs_set_str(h, "device", s_device); nvs_set_str(h, "secret", s_secret); }
+        else { nvs_erase_key(h, "device"); nvs_erase_key(h, "secret"); }
+        nvs_commit(h); nvs_close(h);
+    }
+    vTaskDelete(NULL);
+}
+
+static void save_credentials(void)
+{
+    if (xTaskCreate(save_task, "tia_save", 3072, NULL, 3, NULL) != pdPASS) ESP_LOGW(TAG, "credentials not saved");
+}
+
+/* The badge's factory UUID (Sugarat keeps it in the agent_nvs partition); a random one, kept, if it has none. */
+static void load_identity(void)
+{
+    uint8_t b[16]; size_t len = sizeof b; nvs_handle_t h; bool found = false;
+    (void)nvs_flash_init_partition("agent_nvs");
+    if (nvs_open_from_partition("agent_nvs", "agent_link", NVS_READONLY, &h) == ESP_OK) {
+        found = nvs_get_blob(h, "dev_uuid", b, &len) == ESP_OK && len == sizeof b;
+        nvs_close(h);
+    }
+    if (found) {
+        snprintf(s_uuid, sizeof s_uuid, "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+                 b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
+    } else {
+        nvs_text("uuid", s_uuid, sizeof s_uuid);
+        if (!s_uuid[0]) {
+            esp_fill_random(b, sizeof b); b[6] = (b[6] & 0x0f) | 0x40; b[8] = (b[8] & 0x3f) | 0x80;
+            snprintf(s_uuid, sizeof s_uuid, "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+                     b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
+            if (nvs_open(NVS_NS, NVS_READWRITE, &h) == ESP_OK) { nvs_set_str(h, "uuid", s_uuid); nvs_commit(h); nvs_close(h); }
+        }
+    }
+    uint8_t m[6] = { 0 };
+    esp_read_mac(m, ESP_MAC_WIFI_STA);
+    snprintf(s_mac_text, sizeof s_mac_text, "%02X:%02X:%02X:%02X:%02X:%02X", m[0], m[1], m[2], m[3], m[4], m[5]);
+    nvs_text("device", s_device, sizeof s_device);
+    nvs_text("secret", s_secret, sizeof s_secret);
+}
+
+/* Answer the relay's challenge: HMAC with this badge's secret, or register first if it has none. */
 static void sign_in(const char *nonce)
 {
-    unsigned char key[64], mac[32];
-    const size_t key_len = strlen(TIA_DEVICE_SECRET) / 2;
-    for (size_t i = 0; i < key_len && i < sizeof key; i++) {
-        unsigned v = 0;
-        sscanf(TIA_DEVICE_SECRET + 2 * i, "%2x", &v);
-        key[i] = (unsigned char)v;
+    char json[200];
+    if (!s_device[0] || !s_secret[0]) {
+        snprintf(json, sizeof json, "{\"t\":\"register\",\"uuid\":\"%s\",\"mac\":\"%s\",\"fw\":\"%s\"}",
+                 s_uuid, s_mac_text, esp_app_get_description()->version);
+        if (!send_json(json, false)) ESP_LOGW(TAG, "registration not sent");
+        else ESP_LOGI(TAG, "registering this badge");
+        return;
     }
-    mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), key, key_len > sizeof key ? sizeof key : key_len,
-                    (const unsigned char *)nonce, strlen(nonce), mac);
+    unsigned char key[36], mac[32];
+    const size_t key_len = strlen(s_secret) / 2 > sizeof key ? sizeof key : strlen(s_secret) / 2;
+    for (size_t i = 0; i < key_len; i++) { unsigned v = 0; sscanf(s_secret + 2 * i, "%2x", &v); key[i] = (unsigned char)v; }
+    mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), key, key_len, (const unsigned char *)nonce, strlen(nonce), mac);
     memset(key, 0, sizeof key);
-    char json[160];
-    int n = snprintf(json, sizeof json, "{\"t\":\"auth\",\"device\":\"%s\",\"mac\":\"", TIA_DEVICE_ID);
+    int n = snprintf(json, sizeof json, "{\"t\":\"auth\",\"device\":\"%s\",\"mac\":\"", s_device);
     for (int i = 0; i < 32; i++) n += snprintf(json + n, sizeof json - n, "%02x", mac[i]);
     snprintf(json + n, sizeof json - n, "\"}");
     if (!send_json(json, false)) ESP_LOGW(TAG, "auth not sent");
@@ -275,10 +345,27 @@ static void handle_text(const char *text, uint32_t epoch)
     if (strcmp(type, "challenge") == 0) {
         const cJSON *n = cJSON_GetObjectItemCaseSensitive(json, "n");
         if (cJSON_IsString(n)) sign_in(n->valuestring);
+    } else if (strcmp(type, "registered") == 0) {
+        const cJSON *d = cJSON_GetObjectItemCaseSensitive(json, "device"), *k = cJSON_GetObjectItemCaseSensitive(json, "secret");
+        if (cJSON_IsString(d) && cJSON_IsString(k) && strlen(d->valuestring) < sizeof s_device && strlen(k->valuestring) < sizeof s_secret) {
+            snprintf(s_device, sizeof s_device, "%s", d->valuestring);
+            snprintf(s_secret, sizeof s_secret, "%s", k->valuestring);
+            save_credentials();
+            ESP_LOGI(TAG, "registered as %s", s_device);
+        }
+    } else if (strcmp(type, "limit") == 0) {
+        const cJSON *w = cJSON_GetObjectItemCaseSensitive(json, "why");
+        const char *why = cJSON_IsString(w) ? w->valuestring : "";
+        const tia_limit_t limit = strcmp(why, "device_day") == 0 ? TIA_LIMIT_BADGE_DAY : TIA_LIMIT_SERVICE_DAY;
+        ESP_LOGW(TAG, "relay limit: %s", why);
+        portENTER_CRITICAL(&s_mux); s_status.limit = limit; s_status.revision++; portEXIT_CRITICAL(&s_mux);
     } else if (strcmp(type, "ready") == 0) {
         post(CMD_SIGNED_IN, 0, epoch);
     } else if (strcmp(type, "denied") == 0) {
-        post(CMD_DENIED, 0, epoch);
+        /* Credentials the relay no longer accepts (revoked or reset): forget them and register again next time. */
+        const bool had = s_device[0] != 0;
+        if (had) { ESP_LOGW(TAG, "relay refused %s; registering again", s_device); s_device[0] = s_secret[0] = 0; save_credentials(); }
+        post(CMD_DENIED, had, epoch);
     } else if (strcmp(type, "state") == 0) {
         const cJSON *s = cJSON_GetObjectItemCaseSensitive(json, "s");
         const char *st = cJSON_IsString(s) ? s->valuestring : "";
@@ -550,7 +637,7 @@ static void handle(const cmd_t *c)
         xSemaphoreTake(s_ws_lock, portMAX_DELAY); s_signed_in = true; xSemaphoreGive(s_ws_lock);
         s_ready_deadline_us = 0; s_failures = 0;
         set_link(TIA_LINK_READY);
-        ESP_LOGI(TAG, "signed in as %s", TIA_DEVICE_ID);
+        ESP_LOGI(TAG, "signed in as %s", s_device);
         send_language();
         if (!s_paused) start_conversation();
         break;
@@ -562,8 +649,9 @@ static void handle(const cmd_t *c)
         break;
     case CMD_DENIED:
         if (c->epoch != s_epoch) break;
-        ESP_LOGE(TAG, "relay does not accept device %s", TIA_DEVICE_ID);
         link_down();
+        if (c->arg) { schedule_retry(0); break; }   /* old credentials: register right away */
+        ESP_LOGE(TAG, "relay refused this badge; retrying later");
         set_link(TIA_LINK_DENIED);
         schedule_retry(DENIED_RETRY_US);
         break;
@@ -611,7 +699,8 @@ esp_err_t tia_link_init(void)
         xTaskCreatePinnedToCoreWithCaps(uplink_task, "tia_up", 6144, NULL, 5, NULL, tskNO_AFFINITY, PSRAM_CAPS) != pdPASS) {
         return ESP_ERR_NO_MEM;
     }
-    ESP_LOGI(TAG, "relay %s, device %s", TIA_RELAY_WS, TIA_DEVICE_ID);
+    load_identity();
+    ESP_LOGI(TAG, "relay %s, badge %s", TIA_RELAY_WS, s_device[0] ? s_device : "(not registered yet)");
     return ESP_OK;
 }
 
