@@ -6,3 +6,7 @@ __pycache__/
 *.mp3
 kb/chunks.jsonl
 kb/build.log
+badge/build/
+badge/managed_components/
+badge/sdkconfig.old
+badge/dependencies.lock

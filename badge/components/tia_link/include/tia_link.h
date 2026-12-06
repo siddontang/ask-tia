@@ -1,0 +1,68 @@
+/*
+ * Ask Tia relay link: one WebSocket to the Ask Tia relay (relay/server.py), which runs Tia's voice
+ * (GPT-Live) and the TiDB knowledge-base lookups.
+ *
+ * Protocol (see relay/server.py): the relay sends a challenge, the badge answers with
+ * HMAC-SHA256(device secret, nonce), then {"t":"start"} opens a conversation. Audio both ways is
+ * binary PCM16 LE mono 16 kHz. The relay reports Tia's state and caption fragments as JSON.
+ *
+ * Without echo cancellation the microphone is muted (sent as silence) while Tia's voice plays, so
+ * the conversation is turn by turn: she listens, looks things up, answers, and listens again.
+ */
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "esp_err.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum {
+    TIA_LINK_OFF = 0,     /* app not open, or no network */
+    TIA_LINK_CONNECTING,  /* WebSocket and device check in progress */
+    TIA_LINK_READY,       /* signed in to the relay */
+    TIA_LINK_RETRYING,    /* lost or failed; retrying */
+    TIA_LINK_DENIED,      /* the relay does not know this badge; retrying slowly */
+} tia_link_phase_t;
+
+typedef enum {
+    TIA_IDLE = 0,   /* no conversation (closed after a quiet minute); tap to talk */
+    TIA_LISTENING,
+    TIA_THINKING,   /* looking it up */
+    TIA_SPEAKING,
+} tia_state_t;
+
+typedef struct {
+    bool open;
+    tia_link_phase_t link;
+    tia_state_t state;
+    bool error;        /* the relay reported a voice-service error since the last start */
+    uint32_t revision; /* increments on every change */
+} tia_link_status_t;
+
+/** Create tasks and buffers. Call once after sugarat_audio_init(). */
+esp_err_t tia_link_init(void);
+
+/** Wi-Fi up or down. The link connects only while the network is up. */
+void tia_link_set_network(bool up);
+
+/** Open the app: connect, sign in and start a conversation. Safe from any task. */
+void tia_link_open(void);
+
+/** Close the app: end the conversation and the connection. */
+void tia_link_close(void);
+
+/** Start a new conversation (after the relay closed a quiet one). */
+void tia_link_talk(void);
+
+/** Pause (stop the conversation, mute) or resume (start a new one). */
+void tia_link_pause(bool paused);
+
+void tia_link_status(tia_link_status_t *out);
+
+#ifdef __cplusplus
+}
+#endif

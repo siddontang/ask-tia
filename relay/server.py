@@ -89,7 +89,9 @@ class Conversation:
                         await self.set_state("speaking")
                     elif self.state == "speaking" and time.time() > self.speaking_until:
                         await self.set_state("listening")
-                    if not self.badge.closed: await self.badge.send_bytes(pcm)
+                    # Only Tia's speech goes to the badge (GPT-Live streams silence too): the badge mutes its
+                    # microphone while her voice is queued, so silence would keep it deaf.
+                    if self.state == "speaking" and not self.badge.closed: await self.badge.send_bytes(pcm)
                 elif ty == "session.output_transcript.delta":
                     await self.send_badge({"t": "tia", "text": caption(d["delta"])})
                 elif ty == "session.input_transcript.delta":

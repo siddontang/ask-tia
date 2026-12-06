@@ -1,0 +1,4 @@
+#pragma once
+#define FONT_RAW_BYTES 344566
+#define FONT_GLYPH_OFFSET 235600
+#define FONT_SPARSE_OFFSET 329164
