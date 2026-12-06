@@ -107,9 +107,9 @@ class Conversation:
 
     async def send_badge(self, obj):
         try:
-            if not self.badge.closed: await self.badge.send_str(json.dumps(obj, ensure_ascii=False))
-        except ConnectionError:
-            pass   # the badge went away; the conversation is closing
+            if not self.badge.closed: await asyncio.wait_for(self.badge.send_str(json.dumps(obj, ensure_ascii=False)), 5)
+        except (ConnectionError, asyncio.TimeoutError):
+            pass   # the badge went away or is not reading; the conversation is closing
 
     async def set_state(self, s):
         if s == self.state: return
@@ -146,6 +146,7 @@ class Conversation:
             await asyncio.sleep(min(1, max(end - loop.time(), 0.05)))
         if self.open_:
             log.info("%s: conversation ended by limit %s", self.device, self.cap or "conversation")
+            await self.ws.close()   # stop the voice first; telling the badge may be slow
             if self.cap: await self.send_badge({"t": "limit", "why": self.cap})
             await self.close()
 
