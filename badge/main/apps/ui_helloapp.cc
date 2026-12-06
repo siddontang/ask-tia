@@ -39,6 +39,30 @@ char suggestions[TIA_SUGGESTIONS][TIA_SUGGESTION_CAP]{}, labels[TIA_SUGGESTIONS]
 int suggestion_count=0, shown_count=0;
 uint32_t suggestion_rev=0, hidden_rev=UINT32_MAX, hidden_ms=0, quiet_since=0;
 char last_user_text[64]{};
+// Screen saver: dim after 30 s without a touch or a conversation, screen off after 60 s.
+// A touch, the side key, or Tia hearing/answering lights it again. LVGL keeps running while the
+// screen is off (touch is read through it); this app just stops drawing frames.
+enum class Screen {On,Dim,Off};
+Screen screen_mode=Screen::On;
+constexpr uint32_t kDimAfterMs=30000,kOffAfterMs=60000,kWakeTapGuardMs=800;
+uint32_t active_ms=0,woke_ms=0;
+uint32_t now_ms() {return esp_timer_get_time()/1000;}
+void set_screen(Screen mode) {
+    if(mode==screen_mode) return;
+    const uint8_t user=sdgoods_cc_brightness_get();
+    const uint8_t level=mode==Screen::On?user:mode==Screen::Dim?std::max<uint8_t>(1,user/4):0;
+    if(screen_mode==Screen::Off){woke_ms=now_ms();first_frame=true;}
+    screen_mode=mode;
+    sdgoods_lcd_set_backlight(level);
+    ESP_LOGI("tianyi","screen %s (backlight %u)",mode==Screen::On?"on":mode==Screen::Dim?"dim":"off",level);
+}
+// Returns true if the screen was dark: the touch or key press only wakes it.
+bool wake() {
+    const bool was_off=screen_mode==Screen::Off;
+    active_ms=now_ms();
+    set_screen(Screen::On);
+    return was_off;
+}
 void fit_label(char* out,const char* text) {
     // Cut at a character boundary so the label fits one pill line, ending in "...".
     std::snprintf(out,TIA_SUGGESTION_CAP,"%s",text);
@@ -64,11 +88,15 @@ void toggle_pause() {
     last_ms=0;
 }
 bool side_key() {
+    if(screen_mode!=Screen::On){wake();return true;}
+    active_ms=now_ms();
     if(sdgoods_cc_power_short()) return true;
     toggle_pause();
     return true; // Never fall through to the launcher's default Exit action.
 }
 void tapped(lv_event_t*) {
+    // The tap that lights a dark screen is not a question.
+    if(wake()||now_ms()-woke_ms<kWakeTapGuardMs) return;
     // Touching a connecting/listening avatar must not silently cancel the conversation.
     if(paused) {toggle_pause();return;}
     lv_point_t p{};lv_indev_get_point(lv_indev_get_act(),&p);
@@ -99,7 +127,7 @@ extern "C" void ui_helloapp_start() {
     ESP_ERROR_CHECK(sugarat_wifi_create(&cfg,&wifi));
     lv_scr_load(screen);sdgoods_app_shell_bind(screen);sdgoods_app_shell_set_exit_cb(exit_app);
     sdgoods_set_power_short_handler(side_key);
-    last_ms=0;ui_helloapp_poll();
+    last_ms=0;active_ms=now_ms();ui_helloapp_poll();
     ESP_LOGI("tianyi","Ask Tia ready; side key pauses/resumes; tap to talk; swipe down for volume and Exit");
 }
 extern "C" void ui_helloapp_poll() {
@@ -133,6 +161,14 @@ extern "C" void ui_helloapp_poll() {
     else if(sugarat_audio_stream_queued()>0||audio.out_active){v.state=tianyi::State::Speaking;v.status="Speaking";}
     else {v.state=tianyi::State::Listening;v.status="Listening";v.hint="Ask me about TiDB";}
     if(link.state!=TIA_SPEAKING)heard_reply=false;
+    // Anything happening counts as activity: a touch, Tia thinking or speaking, sound queued.
+    const bool busy=link.state==TIA_THINKING||link.state==TIA_SPEAKING||audio.out_active||
+        sugarat_audio_stream_queued()>0;
+    if(busy||lv_disp_get_inactive_time(nullptr)<300) wake();
+    const uint32_t idle=now_ms()-active_ms; // not `now`: wake() may have just stamped a later time
+    if(idle>=kOffAfterMs) set_screen(Screen::Off);
+    else if(idle>=kDimAfterMs) set_screen(Screen::Dim);
+    if(screen_mode==Screen::Off) return; // dark: skip rendering
     tianyi_captions_snapshot(sugarat_audio_stream_queued(),esp_timer_get_time(),subtitle,sizeof subtitle,&assistant);
     v.subtitle=subtitle;v.assistant=assistant;
     // Offer the suggested questions when nobody is talking: hidden while the visitor speaks or after a tap,
