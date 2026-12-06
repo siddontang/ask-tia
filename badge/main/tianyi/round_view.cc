@@ -62,7 +62,17 @@ bool Layout::Update(const raster_font_t& font,const View& view,uint32_t now) {
 void Render(uint8_t* pixels,int y,int rows,const raster_font_t& font,const uint8_t* art,
             const View& view,const Layout& layout,const Expression& e) {
     raster::Canvas c(pixels,360,y,rows);c.Fill(0x101C30);
-    if(y<40){constexpr char title[]="Ask Tia";c.Text(font,(360-raster::TextWidth(font,title,title+7))/2,18,title,nullptr,0xB8DBFF);}
+    if(y<40){
+        // Language pill: a small globe (ring, equator, meridian) and the language name.
+        const char* name=view.language?view.language:"";
+        const int tw=raster::TextWidth(font,name,name+std::strlen(name)),w=tw+42,x=(360-w)/2;
+        c.Box({x-1,9,w+2,28},0x3A5A80,14);
+        c.Box({x,10,w,26},0x16263F,13);
+        const int gx=x+12,gy=16;
+        c.Box({gx,gy,14,14},0x9DD6FF,7);c.Box({gx+2,gy+2,10,10},0x16263F,5);
+        c.Box({gx+1,gy+6,12,2},0x9DD6FF,1);c.Box({gx+6,gy+1,2,12},0x9DD6FF,1);
+        c.Text(font,x+32,14,name,nullptr,0xE6F0FF);
+    }
     for(int row=std::max(y,kArtY);row<std::min(y+rows,kArtY+kArtSize);++row) {
         const int sy=row-kArtY;
         std::memcpy(pixels+((row-y)*360+kArtX)*2,art+sy*kArtSize*2,kArtSize*2);

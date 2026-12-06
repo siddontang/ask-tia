@@ -7,7 +7,7 @@ extern const uint8_t font_end[] asm("_binary_font_z_end");
 const raster_font_t* tianyi_font_init() {
     static raster_font_t font{};
     if(font.bitmap) return &font;
-    auto* raw=static_cast<uint8_t*>(heap_caps_malloc(FONT_RAW_BYTES+7797,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+    auto* raw=static_cast<uint8_t*>(heap_caps_malloc(FONT_RAW_BYTES+FONT_GLYPH_COUNT,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
     if(!raw) return nullptr;
     auto* decoder=static_cast<tinfl_decompressor*>(heap_caps_calloc(1,sizeof(tinfl_decompressor),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
     if(!decoder){heap_caps_free(raw);return nullptr;}
@@ -18,9 +18,9 @@ const raster_font_t* tianyi_font_init() {
     heap_caps_free(decoder);
     if(result!=TINFL_STATUS_DONE || output!=FONT_RAW_BYTES){heap_caps_free(raw);return nullptr;}
     auto* zero=raw+FONT_RAW_BYTES;
-    __builtin_memset(zero,0,7797);
+    __builtin_memset(zero,0,FONT_GLYPH_COUNT);
     font={raw,reinterpret_cast<const raster_glyph_t*>(raw+FONT_GLYPH_OFFSET),
           reinterpret_cast<const uint16_t*>(raw+FONT_SPARSE_OFFSET),zero,zero,
-          reinterpret_cast<const int8_t*>(zero),7701,7797,0,20,4};
+          reinterpret_cast<const int8_t*>(zero),FONT_SPARSE_COUNT,FONT_GLYPH_COUNT,0,20,4};
     return &font;
 }

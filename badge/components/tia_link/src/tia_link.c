@@ -51,7 +51,7 @@ static const char *TAG = "tia_link";
 #define OUT_PEAK         9000.0f
 #define OUT_RELEASE      0.99985f
 
-typedef enum { CMD_OPEN, CMD_CLOSE, CMD_NET, CMD_TALK, CMD_ASK, CMD_PAUSE, CMD_WS_CONNECTED, CMD_WS_LOST, CMD_SIGNED_IN, CMD_DENIED } cmd_type_t;
+typedef enum { CMD_OPEN, CMD_CLOSE, CMD_NET, CMD_TALK, CMD_ASK, CMD_PAUSE, CMD_WS_CONNECTED, CMD_WS_LOST, CMD_SIGNED_IN, CMD_DENIED, CMD_LANG } cmd_type_t;
 typedef struct { uint8_t type; uint8_t arg; uint32_t epoch; } cmd_t;
 typedef struct { uint32_t epoch; uint8_t binary; uint32_t len; char *data; } rx_item_t;
 
@@ -64,6 +64,7 @@ static char s_suggest[TIA_SUGGESTIONS][TIA_SUGGESTION_CAP]; /* guarded by s_mux 
 static int s_suggest_count;
 static uint32_t s_suggest_rev;
 static char s_ask[TIA_SUGGESTION_CAP];                    /* guarded by s_mux */
+static char s_lang[8] = "auto";                           /* guarded by s_mux */
 
 /* Control task state. */
 static esp_websocket_client_handle_t s_ws;
@@ -469,6 +470,16 @@ static void start_conversation(void)
     }
 }
 
+/* Tell the relay the language picked on the badge (it ignores a repeat). */
+static void send_language(void)
+{
+    char json[40];
+    portENTER_CRITICAL(&s_mux);
+    snprintf(json, sizeof json, "{\"t\":\"lang\",\"v\":\"%s\"}", s_lang);
+    portEXIT_CRITICAL(&s_mux);
+    if (send_json(json, true)) ESP_LOGI(TAG, "language %s", json);
+}
+
 static void stop_conversation(void)
 {
     if (s_conversation) (void)send_json("{\"t\":\"stop\"}", true);
@@ -540,6 +551,13 @@ static void handle(const cmd_t *c)
         s_ready_deadline_us = 0; s_failures = 0;
         set_link(TIA_LINK_READY);
         ESP_LOGI(TAG, "signed in as %s", TIA_DEVICE_ID);
+        send_language();
+        if (!s_paused) start_conversation();
+        break;
+    case CMD_LANG:
+        /* The relay ends the conversation on a new language; start a fresh one in it. */
+        if (!s_signed_in) break;
+        send_language();
         if (!s_paused) start_conversation();
         break;
     case CMD_DENIED:
@@ -602,6 +620,14 @@ void tia_link_open(void) { post(CMD_OPEN, 0, 0); }
 void tia_link_close(void) { post(CMD_CLOSE, 0, 0); }
 void tia_link_talk(void) { post(CMD_TALK, 0, 0); }
 void tia_link_pause(bool paused) { post(CMD_PAUSE, paused, 0); }
+
+void tia_link_set_language(const char *code)
+{
+    portENTER_CRITICAL(&s_mux);
+    snprintf(s_lang, sizeof s_lang, "%s", code && *code ? code : "auto");
+    portEXIT_CRITICAL(&s_mux);
+    post(CMD_LANG, 0, 0);
+}
 
 void tia_link_ask(const char *text)
 {

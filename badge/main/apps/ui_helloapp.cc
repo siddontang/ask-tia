@@ -14,9 +14,11 @@ extern "C" {
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "nvs.h"
 #include <cstring>
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 namespace {
 lv_obj_t *screen,*portrait;
 lv_img_dsc_t image{};
@@ -47,6 +49,44 @@ Screen screen_mode=Screen::On;
 constexpr uint32_t kDimAfterMs=30000,kOffAfterMs=60000,kWakeTapGuardMs=800;
 uint32_t active_ms=0,woke_ms=0;
 uint32_t now_ms() {return esp_timer_get_time()/1000;}
+
+// Language: picked with the pill at the top, kept in NVS, sent to the relay (Tia answers in it) and used for the
+// screen's own words. "Auto" follows the visitor (English unless they ask in another language), screen in English.
+enum Lang {kAuto,kEnglish,kChinese,kJapanese,kLangCount};
+constexpr const char* kLangCode[kLangCount]={"auto","en","zh","ja"};
+constexpr const char* kLangName[kLangCount]={"Auto","English","中文","日本語"};
+struct Words {
+    const char *pause_hint,*wifi_missing,*wifi_down,*wifi_retry,*wifi_setup,*wifi_setup_hint,*wifi_joining,*wifi_saved,
+        *paused,*resume,*denied,*denied_hint,*reconnecting,*connecting,*wifi_ok,*tap_talk,*tap_talk_hint,*hiccup,
+        *hiccup_hint,*speaking,*thinking,*moment,*looking,*looking_hint,*listening,*listening_hint,*tap_question,*ask_or_tap;
+};
+constexpr Words kWords[3]={
+    {"Side button to pause","Wi-Fi not found","Wi-Fi unavailable","Retrying saved Wi-Fi","Set up Wi-Fi","Exit to Wi-Fi settings",
+     "Joining Wi-Fi","Using saved network","Paused","Tap to resume","Badge not registered","Check Ask Tia relay","Reconnecting",
+     "Connecting to Tia","Wi-Fi connected","Tap to talk","Ask Tia about TiDB","Voice hiccup","Try asking again","Speaking",
+     "Thinking","One moment...","Looking it up","Checking TiDB docs","Listening","Ask me about TiDB","Tap a question",
+     "Ask me, or tap one"},
+    {"按侧键暂停","找不到 Wi-Fi","Wi-Fi 连不上","正在重试已保存的 Wi-Fi","请设置 Wi-Fi","退出后去设置 Wi-Fi",
+     "正在连接 Wi-Fi","使用已保存的网络","已暂停","点一下继续","徽章未注册","请检查中转服务","正在重连",
+     "正在连接 Tia","Wi-Fi 已连接","点一下说话","问问 Tia 关于 TiDB 的事","语音出了点问题","请再问一次","正在说",
+     "正在想","稍等一下…","正在查资料","正在查 TiDB 文档","正在听","问我 TiDB 的问题吧","点一个问题",
+     "直接问我，或点一个"},
+    {"サイドボタンで一時停止","Wi-Fiが見つかりません","Wi-Fiに接続できません","保存済みWi-Fiに再接続中","Wi-Fiを設定してね",
+     "終了してWi-Fiを設定","Wi-Fiに接続中","保存済みのネットワーク","一時停止中","タップで再開","未登録のバッジ",
+     "中継サーバーを確認","再接続中","Tiaに接続中","Wi-Fi接続済み","タップして話す","TiDBのことを聞いてね",
+     "音声エラー","もう一度聞いてね","話しています","考え中","ちょっと待ってね…","調べています","TiDBのドキュメントを確認中",
+     "聞いています","TiDBについて聞いてね","質問をタップ","話すかタップしてね"},
+};
+uint8_t lang=kAuto;
+const Words& words() {return kWords[lang==kChinese?1:lang==kJapanese?2:0];}
+void load_language() {
+    nvs_handle_t h;
+    if(nvs_open("asktia",NVS_READONLY,&h)==ESP_OK){uint8_t v=0;if(nvs_get_u8(h,"lang",&v)==ESP_OK&&v<kLangCount)lang=v;nvs_close(h);}
+}
+void save_language() {
+    nvs_handle_t h;
+    if(nvs_open("asktia",NVS_READWRITE,&h)==ESP_OK){nvs_set_u8(h,"lang",lang);nvs_commit(h);nvs_close(h);}
+}
 void set_screen(Screen mode) {
     if(mode==screen_mode) return;
     const uint8_t user=sdgoods_cc_brightness_get();
@@ -94,6 +134,23 @@ bool side_key() {
     toggle_pause();
     return true; // Never fall through to the launcher's default Exit action.
 }
+void next_language() {
+    lang=(lang+1)%kLangCount;save_language();
+    tia_link_set_language(kLangCode[lang]);
+    subtitle[0]=0;hide_suggestions(now_ms());first_frame=true;last_ms=0;
+    ESP_LOGI("tianyi","language %s",kLangCode[lang]);
+}
+// The language pill sits in the shell's top band (y 0..49), whose transparent layer catches the swipe down that
+// opens the control center, so taps there never reach the portrait. Listen on that layer too: a tap (not a swipe)
+// on the pill changes the language; the swipe still opens the control center.
+lv_point_t top_press{};
+void top_band(lv_event_t* e) {
+    lv_point_t p{};lv_indev_get_point(lv_indev_get_act(),&p);
+    if(lv_event_get_code(e)==LV_EVENT_PRESSED){top_press=p;return;}
+    if(lv_event_get_code(e)!=LV_EVENT_SHORT_CLICKED) return;
+    if(wake()||now_ms()-woke_ms<kWakeTapGuardMs) return;
+    if(tianyi::LanguageAt(top_press.x,top_press.y)&&std::abs(p.y-top_press.y)<16&&std::abs(p.x-top_press.x)<24) next_language();
+}
 void tapped(lv_event_t*) {
     // The tap that lights a dark screen is not a question.
     if(wake()||now_ms()-woke_ms<kWakeTapGuardMs) return;
@@ -115,6 +172,7 @@ void tapped(lv_event_t*) {
 extern "C" void ui_helloapp_start() {
     if(screen){lv_scr_load(screen);return;}
     font=tianyi_font_init();art=tianyi::InitPortrait();
+    load_language();tia_link_set_language(kLangCode[lang]);
     frame=static_cast<uint8_t*>(heap_caps_calloc(360*360,2,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
     ESP_ERROR_CHECK(font&&frame&&art?ESP_OK:ESP_ERR_NO_MEM);
     screen=lv_obj_create(nullptr);lv_obj_clear_flag(screen,LV_OBJ_FLAG_SCROLLABLE);
@@ -126,6 +184,10 @@ extern "C" void ui_helloapp_start() {
     auto cfg=sugarat_wifi_default_config();cfg.on_event=network;
     ESP_ERROR_CHECK(sugarat_wifi_create(&cfg,&wifi));
     lv_scr_load(screen);sdgoods_app_shell_bind(screen);sdgoods_app_shell_set_exit_cb(exit_app);
+    if(lv_obj_t* band=lv_obj_get_child(screen,-1); band&&band!=portrait){
+        lv_obj_add_event_cb(band,top_band,LV_EVENT_PRESSED,nullptr);
+        lv_obj_add_event_cb(band,top_band,LV_EVENT_SHORT_CLICKED,nullptr);
+    }
     sdgoods_set_power_short_handler(side_key);
     last_ms=0;active_ms=now_ms();ui_helloapp_poll();
     ESP_LOGI("tianyi","Ask Tia ready; side key pauses/resumes; tap to talk; swipe down for volume and Exit");
@@ -139,27 +201,28 @@ extern "C" void ui_helloapp_poll() {
     sugarat_audio_status_t audio{};sugarat_audio_get_status(&audio);
     sugarat_wifi_snapshot_t net{};sugarat_wifi_snapshot(wifi,&net);
     if(!paused&&!link.open) tia_link_open();
-    tianyi::View v;v.volume=sdgoods_audio_get_volume();
-    v.hint="Side button to pause";
+    const Words& w=words();
+    tianyi::View v;v.volume=sdgoods_audio_get_volume();v.language=kLangName[lang];
+    v.hint=w.pause_hint;
     if(net.phase!=SW_CONNECTED){
         if(net.phase==SW_FAILED){
-            v.status=net.disconnect_reason==201?"Wi-Fi not found":"Wi-Fi unavailable";
-            v.hint="Retrying saved Wi-Fi";
-        }else if(!net.ssid[0]){v.status="Set up Wi-Fi";v.hint="Exit to Wi-Fi settings";}
-        else {v.status="Joining Wi-Fi";v.hint="Using saved network";}
-    }else if(paused){v.state=tianyi::State::Idle;v.status="Paused";v.hint="Tap to resume";}
-    else if(link.link==TIA_LINK_DENIED){v.status="Badge not registered";v.hint="Check Ask Tia relay";}
+            v.status=net.disconnect_reason==201?w.wifi_missing:w.wifi_down;
+            v.hint=w.wifi_retry;
+        }else if(!net.ssid[0]){v.status=w.wifi_setup;v.hint=w.wifi_setup_hint;}
+        else {v.status=w.wifi_joining;v.hint=w.wifi_saved;}
+    }else if(paused){v.state=tianyi::State::Idle;v.status=w.paused;v.hint=w.resume;}
+    else if(link.link==TIA_LINK_DENIED){v.status=w.denied;v.hint=w.denied_hint;}
     else if(link.link!=TIA_LINK_READY){
-        v.status=link.link==TIA_LINK_RETRYING?"Reconnecting":"Connecting to Tia";v.hint="Wi-Fi connected";
-    }else if(link.state==TIA_IDLE){v.state=tianyi::State::Idle;v.status="Tap to talk";v.hint="Ask Tia about TiDB";}
-    else if(link.error&&link.state==TIA_LISTENING){v.state=tianyi::State::Listening;v.status="Voice hiccup";v.hint="Try asking again";}
+        v.status=link.link==TIA_LINK_RETRYING?w.reconnecting:w.connecting;v.hint=w.wifi_ok;
+    }else if(link.state==TIA_IDLE){v.state=tianyi::State::Idle;v.status=w.tap_talk;v.hint=w.tap_talk_hint;}
+    else if(link.error&&link.state==TIA_LISTENING){v.state=tianyi::State::Listening;v.status=w.hiccup;v.hint=w.hiccup_hint;}
     else if(link.state==TIA_SPEAKING){
         heard_reply=heard_reply||audio.out_active;
-        if(audio.out_active){v.state=tianyi::State::Speaking;v.status="Speaking";v.hint="Side button to pause";}
-        else {v.status="Thinking";v.hint="One moment...";}
-    }else if(link.state==TIA_THINKING){v.status="Looking it up";v.hint="Checking TiDB docs";}
-    else if(sugarat_audio_stream_queued()>0||audio.out_active){v.state=tianyi::State::Speaking;v.status="Speaking";}
-    else {v.state=tianyi::State::Listening;v.status="Listening";v.hint="Ask me about TiDB";}
+        if(audio.out_active){v.state=tianyi::State::Speaking;v.status=w.speaking;v.hint=w.pause_hint;}
+        else {v.status=w.thinking;v.hint=w.moment;}
+    }else if(link.state==TIA_THINKING){v.status=w.looking;v.hint=w.looking_hint;}
+    else if(sugarat_audio_stream_queued()>0||audio.out_active){v.state=tianyi::State::Speaking;v.status=w.speaking;}
+    else {v.state=tianyi::State::Listening;v.status=w.listening;v.hint=w.listening_hint;}
     if(link.state!=TIA_SPEAKING)heard_reply=false;
     // Anything happening counts as activity: a touch, Tia thinking or speaking, sound queued.
     const bool busy=link.state==TIA_THINKING||link.state==TIA_SPEAKING||audio.out_active||
@@ -186,8 +249,8 @@ extern "C" void ui_helloapp_poll() {
     const int show=quiet&&now-quiet_since>=1200&&!hidden?suggestion_count:0;
     for(int i=0;i<show;++i)v.suggestions[i]=labels[i];
     v.suggestion_count=show;
-    if(show&&link.state==TIA_IDLE){v.status="Tap a question";v.hint="";}
-    else if(show){v.status="Ask me, or tap one";}
+    if(show&&link.state==TIA_IDLE){v.status=w.tap_question;v.hint="";}
+    else if(show){v.status=w.ask_or_tap;}
     static uint32_t drawn_rev=0;
     if(show!=shown_count||(show&&drawn_rev!=suggestion_rev)){shown_count=show;drawn_rev=suggestion_rev;first_frame=true;}
     const unsigned level=v.state==tianyi::State::Speaking ? audio.out_level_percent*255/100 :

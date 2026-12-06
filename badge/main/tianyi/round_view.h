@@ -17,7 +17,11 @@ struct View {
     // Tappable suggested questions, drawn over Tia's lower half instead of the caption box.
     const char* suggestions[3]={nullptr,nullptr,nullptr};
     int suggestion_count=0;
+    // The language picked for Tia ("Auto", "English", "中文", "日本語"), shown as a pill at the top; tap to change.
+    const char* language="Auto";
 };
+// The language pill (drawn at y 9..37): a generous target, it is small on a round screen.
+inline bool LanguageAt(int x,int y) {return y<50&&x>=90&&x<270;}
 constexpr int kPillX=56, kPillW=248, kPillH=36, kPillTop=186, kPillStep=42, kPillTextW=222;
 inline int PillAt(int x,int y,int count) {
     for(int i=0;i<count;++i) if(x>=kPillX&&x<kPillX+kPillW&&y>=kPillTop+i*kPillStep-3&&y<kPillTop+i*kPillStep+kPillH+3) return i;

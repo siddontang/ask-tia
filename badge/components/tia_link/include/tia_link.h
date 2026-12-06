@@ -66,6 +66,12 @@ void tia_link_status(tia_link_status_t *out);
 #define TIA_SUGGESTIONS    3
 #define TIA_SUGGESTION_CAP 96
 
+/**
+ * The language Tia answers in: "auto" (follow the visitor, English by default), "en", "zh" or "ja".
+ * Sent at every sign-in; a change ends the current conversation and starts a new one in that language.
+ */
+void tia_link_set_language(const char *code);
+
 /** Ask a question as if spoken (a tapped suggestion). Starts a conversation if none is open. */
 void tia_link_ask(const char *text);
 
