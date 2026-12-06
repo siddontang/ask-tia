@@ -18,7 +18,7 @@ Badge protocol (one WebSocket, GET /badge):
                   {"t":"error","text":"..."}
 
 Environment: OPENAI_API_KEY, TIA_VOICE_ID, TIA_DATABASE_URL, TIA_MASTER_KEY (hex; derives every badge's secret).
-Optional: OPENAI_LIVE_MODEL, TIA_QUERY_MODEL, TIA_IDLE_S (60), TIA_DEVICE_DAILY_MIN (30), TIA_SERVICE_DAILY_MIN
+Optional: OPENAI_LIVE_MODEL, TIA_QUERY_MODEL, TIA_IDLE_S (5), TIA_DEVICE_DAILY_MIN (30), TIA_SERVICE_DAILY_MIN
 (400), TIA_CONVERSATION_MIN (10), TIA_REGISTER_PER_HOUR (5 per address), TIA_START_LANG (en), PORT,
 TIA_CLIENT_IP_HEADER: set it (e.g. x-forwarded-for) only behind a proxy that overwrites that header with the client's
 address; otherwise the address of the TCP peer is used for the registration limit."""
@@ -32,7 +32,7 @@ from voicefx import VoiceFX
 log = logging.getLogger("tia")
 LIVE_URL = "wss://api.openai.com/v1/live/sessions"
 env = lambda k, d: float(os.environ.get(k, d))
-IDLE_S, DEVICE_DAY_S, SERVICE_DAY_S = env("TIA_IDLE_S", 60), env("TIA_DEVICE_DAILY_MIN", 30) * 60, env("TIA_SERVICE_DAILY_MIN", 400) * 60
+IDLE_S, DEVICE_DAY_S, SERVICE_DAY_S = env("TIA_IDLE_S", 5), env("TIA_DEVICE_DAILY_MIN", 30) * 60, env("TIA_SERVICE_DAILY_MIN", 400) * 60
 CONVERSATION_S, REGISTER_PER_HOUR = env("TIA_CONVERSATION_MIN", 10) * 60, env("TIA_REGISTER_PER_HOUR", 5)
 SHORTEST_S, GRACE_S = 60, 30   # no conversation with less than a minute left; she may finish a sentence past the end
 IP_HEADER = os.environ.get("TIA_CLIENT_IP_HEADER", "").strip()
@@ -114,6 +114,7 @@ class Conversation:
     async def set_state(self, s):
         if s == self.state: return
         prev, self.state = self.state, s
+        if s == "listening": self.last_activity = time.time()   # the visitor gets the whole idle time to speak
         if prev == "speaking" and self.captions.held: await self.send_badge({"t": "tia", "text": self.captions("", True)})
         if s == "thinking" and self.you.held:
             text = self.you("", True); self.heard += text; self.utterance += text; await self.send_badge({"t": "you", "text": text})
@@ -220,7 +221,7 @@ class Conversation:
     async def ask(self, text):
         """A question tapped on the badge: look it up first (GPT-Live doesn't delegate a question handed to it as
         text) and have Tia answer it aloud from the passages."""
-        self.utterance, self.tia_spoke, self.reply = text, False, ""
+        self.utterance, self.tia_spoke, self.reply, self.last_activity = text, False, "", time.time()
         await self.send_badge({"t": "you", "text": text}); await self.set_state("thinking")
         content = await self.lookup(text, "tap")
         await self.ws.send_str(json.dumps({"type": "session.thinking.append", "delegation_id": None,
@@ -267,7 +268,8 @@ class Conversation:
                 elif ty == "error" or ty.endswith(".error") or ty == "session.closed":
                     log.warning("live %s", m.data[:300])
                     if ty != "session.closed": await self.send_badge({"t": "error", "text": "voice service error"})
-                if time.time() - self.last_activity > IDLE_S: break
+                # Silence ends it (GPT-Live bills silence too), but not while Tia looks something up.
+                if self.state != "thinking" and time.time() - self.last_activity > IDLE_S: break
         finally:
             await self.close()
 
