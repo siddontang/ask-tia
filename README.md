@@ -10,8 +10,8 @@ ask her anything about TiDB and TiDB Cloud, and she answers out loud, with capti
 
 ```
 badge  ──WebSocket──▶  relay (relay/)  ──▶  OpenAI GPT-Live (Tia's voice)
- mic/speaker/screen      sign-in, limits,   ──▶  knowledge base: Postgres with pgvector + full text
-                         doc lookups, stats       (built from pingcap/docs by kb/)
+ mic/speaker/screen      sign-in, limits,   ──▶  knowledge base: TiDB Cloud Starter (PostgreSQL),
+                         doc lookups, stats       free hosted embeddings + full text, from pingcap/docs
 ```
 
 | Directory | What it is |
@@ -24,7 +24,9 @@ badge  ──WebSocket──▶  relay (relay/)  ──▶  OpenAI GPT-Live (Tia
 ## Relay
 
 Needs an OpenAI API key with GPT-Live access, a GPT-Live voice designed from the description in `PROFILE.md`, and a
-Postgres database with pgvector (TiDB Cloud Starter with PostgreSQL compatibility works). Settings come from the
+TiDB Cloud Starter with PostgreSQL compatibility (on AWS) for the knowledge base: its `embedding` extension embeds the
+docs and the questions in the database with a free hosted model (`tidbcloud_free/cohere/embed-multilingual-v3`), so no
+embedding API key is needed. Settings come from the
 environment (keep them in a file outside the repo, e.g. `~/.tia/.env`):
 
 | Variable | |

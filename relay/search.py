@@ -1,16 +1,13 @@
-"""Hybrid search over the Ask Tia knowledge base: vector (OpenAI text-embedding-3-small, 512 dims) and
-English full text run in parallel, merged by reciprocal-rank fusion.
+"""Hybrid search over the Ask Tia knowledge base: vector (TiDB Cloud's free multilingual embedding model, computed in
+the database) and English full text run in parallel, merged by reciprocal-rank fusion.
    python relay/search.py "how does TiDB scale out" ["TiDB 怎么扩容"]"""
-import concurrent.futures as cf, json, logging, os, re, sys, time, urllib.request
+import concurrent.futures as cf, logging, os, re, sys, time
 import psycopg
 
 log = logging.getLogger("tia")
 
-def embed(text):
-    req = urllib.request.Request("https://api.openai.com/v1/embeddings",
-        data=json.dumps({"model": "text-embedding-3-small", "input": text, "dimensions": 512}).encode(),
-        headers={"Authorization": "Bearer " + os.environ["OPENAI_API_KEY"], "Content-Type": "application/json"})
-    return json.load(urllib.request.urlopen(req, timeout=30))["data"][0]["embedding"]
+# Embeddings come from TiDB Cloud's hosted model (free, no API key); the knowledge base is embedded with the same one.
+MODEL = "tidbcloud_free/cohere/embed-multilingual-v3"
 
 class Searcher:
     """Two connections (vector, full text) so both searches run at once; each reconnects after the database drops it."""
@@ -27,9 +24,10 @@ class Searcher:
                 if attempt: raise
 
     def _vector(self, text):
-        v = str(embed(text))
+        # materialized: the database embeds the question once (embed_text is limited to 100 calls per statement)
         return [p for (p,) in self._db("v", lambda c: c.execute(
-            "select path from chunks order by embedding <=> %s::vector limit 20", (v,)).fetchall())]
+            "with q as materialized (select embed_text(%s, %s, '{\"input_type\":\"search_query\"}') v) "
+            "select path from chunks, q order by embedding <=> q.v limit 20", (MODEL, text)).fetchall())]
 
     def _text(self, query):
         words = [w for w in re.findall(r"[A-Za-z][A-Za-z0-9_]+", query) if len(w) > 2]

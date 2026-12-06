@@ -6,9 +6,10 @@ It refuses to remove more than a fifth of the index unless --allow-removals is g
 file cannot wipe it."""
 import concurrent.futures as cf, hashlib, json, os, sys, time, urllib.error, urllib.parse, urllib.request
 import psycopg
-OPENAI = os.environ["OPENAI_API_KEY"]
 FS, FST = (os.environ["TIA_FS_URL"].rstrip("/") + "/v1/fs", os.environ["TIA_FS_TOKEN"]) if os.environ.get("TIA_FS_URL") else (None, None)
-MODEL, DIM = "text-embedding-3-small", 512
+# Embedded in the database by TiDB Cloud's hosted model (free, no API key); relay/search.py queries with the same one.
+MODEL, DIM = "tidbcloud_free/cohere/embed-multilingual-v3", 1024
+DOC_OPTS = '{"input_type":"search_document","truncate":"END"}'
 args = [a for a in sys.argv[1:] if not a.startswith("--")]
 ALLOW_REMOVALS = "--allow-removals" in sys.argv
 if len(args) != 1: raise SystemExit(__doc__)
@@ -38,19 +39,9 @@ def fs(method, path, data=None):
             if a == 3: raise
         time.sleep(2 ** a)
 
-def embed(texts):
-    body = json.dumps({"model": MODEL, "input": texts, "dimensions": DIM}).encode()
-    for a in range(5):
-        try:
-            req = urllib.request.Request("https://api.openai.com/v1/embeddings", data=body,
-                                         headers={"Authorization": "Bearer " + OPENAI, "Content-Type": "application/json"})
-            return [d["embedding"] for d in json.load(urllib.request.urlopen(req, timeout=120))["data"]]
-        except Exception:
-            if a == 4: raise
-            time.sleep(2 ** a)
-
 db = psycopg.connect(os.environ["TIA_DATABASE_URL"], autocommit=True)
 db.execute("create extension if not exists vector")
+db.execute("create extension if not exists embedding")   # embed_text(): TiDB Cloud Starter's hosted embedding models
 db.execute(f"""create table if not exists chunks (
   path text primary key, sha text not null, title text, section text, url text, body text,
   embedding vector({DIM}), tsv tsvector generated always as (to_tsvector('english', coalesce(title,'')||' '||coalesce(section,'')||' '||body)) stored)""")
@@ -76,16 +67,17 @@ with cf.ThreadPoolExecutor(8) as ex:
     for i, d in enumerate(ex.map(put_doc, fs_todo)):
         db.execute("insert into fs_files values (%s,%s) on conflict (path) do update set sha=excluded.sha", (d["path"], d["sha"]))
         if i % 200 == 0: print("fs", i, flush=True)
-B = 64
+B = 40   # embed_text() may run at most 100 times per statement
 for i in range(0, len(todo), B):
     batch = todo[i:i + B]
-    vecs = embed([f"{r['title']} — {r['section']}\n{r['text']}"[:8000] for r in batch])
     with db.cursor() as cur:
-        cur.executemany("""insert into chunks (path, sha, title, section, url, body, embedding) values (%s,%s,%s,%s,%s,%s,%s::vector)
+        cur.executemany(f"""insert into chunks (path, sha, title, section, url, body, embedding)
+            values (%s,%s,%s,%s,%s,%s, embed_text('{MODEL}', %s, '{DOC_OPTS}'))
             on conflict (path) do update set sha=excluded.sha, title=excluded.title, section=excluded.section,
             url=excluded.url, body=excluded.body, embedding=excluded.embedding""",
-            [(r["path"], r["sha"], r["title"], r["section"], r["url"], r["text"], str(v)) for r, v in zip(batch, vecs)])
-    if i % 640 == 0: print("db", i, flush=True)
+            [(r["path"], r["sha"], r["title"], r["section"], r["url"], r["text"],
+              f"{r['title']} — {r['section']}\n{r['text'][:2000]}") for r in batch])
+    if i % 400 == 0: print("db", i, flush=True)
 for p in gone: db.execute("delete from chunks where path=%s", (p,))
 for p in fs_gone:
     fs("DELETE", p); db.execute("delete from fs_files where path=%s", (p,))
