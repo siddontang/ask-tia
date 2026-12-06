@@ -7,6 +7,8 @@ Badge protocol (one WebSocket, GET /badge):
   badge -> relay  {"t":"start"}  open a conversation;  {"t":"stop"}  end it
   badge -> relay  binary: PCM16 LE mono 16 kHz from the microphone (any frame size, even bytes)
   relay -> badge  binary: PCM16 LE mono 16 kHz, Tia's voice
+  badge -> relay  {"t":"ask","text":"..."}  a question tapped on the screen (starts a conversation if needed)
+  relay -> badge  {"t":"suggest","items":["...","...","..."]}  questions to offer for one tap
   relay -> badge  {"t":"state","s":"listening|thinking|speaking|idle"}
                   {"t":"you","text":"..."} {"t":"tia","text":"..."}  caption fragments
                   {"t":"error","text":"..."}
@@ -44,7 +46,8 @@ class Conversation:
         self.badge, self.http, self.ws, self.task = badge, http, None, None
         self.heard, self.last_activity, self.state, self.speaking_until = "", time.time(), None, 0
         self.turn = {}
-        self.utterance, self.tia_spoke = "", True   # the user's words since Tia last spoke   # timing of the current turn: seconds since the user's last words were transcribed
+        self.utterance, self.tia_spoke = "", True   # the user's words since Tia last spoke
+        self.reply, self.followup = "", None          # Tia's words since the user last spoke; pending suggestion task   # timing of the current turn: seconds since the user's last words were transcribed
 
     def mark(self, name):
         if "heard" in self.turn and name not in self.turn: self.turn[name] = round(time.time() - self.turn["heard"], 2)
@@ -59,6 +62,9 @@ class Conversation:
         if s != self.state:
             prev, self.state = self.state, s; await self.send_badge({"t": "state", "s": s})
             self.mark(s if s != "speaking" or "speaking" not in self.turn else "speaking_again")
+            if s == "speaking" and self.followup: self.followup.cancel(); self.followup = None
+            if prev == "speaking" and s == "listening" and len(self.reply) > 20 and self.utterance:
+                self.followup = asyncio.create_task(self.suggest_followups())
             if prev == "speaking" and s == "listening" and self.turn:
                 timing = {k: v for k, v in self.turn.items() if k != "heard"}
                 log.info("turn timing %s", timing); await self.send_badge({"t": "timing", **timing})
@@ -97,12 +103,38 @@ class Conversation:
 
     async def english_query(self, text):
         """The docs are English: turn a Chinese/Japanese/... question into English keywords (~0.5 s)."""
-        body = {"model": os.environ.get("TIA_QUERY_MODEL", "gpt-4.1-mini"), "max_output_tokens": 40,
-                "input": "Rewrite as a short English keyword search query for the TiDB documentation. Output only the query.\n\n" + text}
-        async with self.http.post("https://api.openai.com/v1/responses", json=body, timeout=3,
+        return await self.quick("Rewrite as a short English keyword search query for the TiDB documentation. Output only the query.", text, 40)
+
+    async def quick(self, instructions, text, max_tokens=80):
+        """One short call to a small fast model."""
+        body = {"model": os.environ.get("TIA_QUERY_MODEL", "gpt-4.1-mini"), "max_output_tokens": max_tokens,
+                "instructions": instructions, "input": text}
+        async with self.http.post("https://api.openai.com/v1/responses", json=body, timeout=5,
                                   headers={"Authorization": "Bearer " + os.environ["OPENAI_API_KEY"]}) as r:
             d = await r.json()
         return " ".join(c["text"] for o in d.get("output", []) if o.get("type") == "message" for c in o["content"]).strip()
+
+    async def suggest_followups(self):
+        await asyncio.sleep(1.2)   # she may only be pausing between sentences
+        try:
+            lang = "English" if self.utterance.isascii() else "the same language as the visitor's question"
+            out = await self.quick(prompts.FOLLOWUPS + f"\nWrite the questions in {lang}.",
+                                   f"Visitor: {self.utterance.strip()}\nTia: {self.reply.strip()}", 120)
+            items = [str(x).strip() for x in json.loads(out[out.find("["):out.rfind("]") + 1])][:3]
+            if items: await self.send_badge({"t": "suggest", "items": items}); log.info("suggest %s", items)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.warning("follow-up suggestions failed", exc_info=True)
+
+    async def ask(self, text):
+        """A question tapped on the badge: treat it as what the user said and have Tia answer it aloud."""
+        self.utterance, self.tia_spoke, self.reply = text, False, ""
+        self.turn = {"heard": time.time()}
+        await self.send_badge({"t": "you", "text": text})
+        await self.ws.send_str(json.dumps({"type": "session.thinking.append", "delegation_id": None,
+            "content": f'The visitor tapped this question on the badge screen: "{text}". Answer it aloud now, in its language.'},
+            ensure_ascii=False))
 
     async def answer(self, delegation_id):
         """Client delegation: look up what the user just asked and give Tia the passages to answer from."""
@@ -143,11 +175,11 @@ class Conversation:
                     # microphone while her voice is queued, so silence would keep it deaf.
                     if self.state == "speaking" and not self.badge.closed: await self.badge.send_bytes(pcm)
                 elif ty == "session.output_transcript.delta":
-                    self.tia_spoke = True
+                    self.tia_spoke = True; self.reply += d["delta"]
                     await self.send_badge({"t": "tia", "text": caption(d["delta"])})
                 elif ty == "session.input_transcript.delta":
                     self.heard += d["delta"]; self.last_activity = time.time()
-                    if self.tia_spoke: self.utterance, self.tia_spoke = "", False
+                    if self.tia_spoke: self.utterance, self.tia_spoke, self.reply = "", False, ""
                     self.utterance += d["delta"]
                     if self.state != "speaking" and "speaking" in self.turn: self.turn = {}
                     self.turn["heard"] = time.time()
@@ -170,6 +202,7 @@ class Conversation:
             await self.close()
 
     async def close(self):
+        if self.followup: self.followup.cancel(); self.followup = None
         if self.ws and not self.ws.closed:
             try: await self.ws.send_str(json.dumps({"type": "session.close"}))
             except Exception: pass
@@ -190,13 +223,22 @@ async def badge(request):
         await ws.send_str(json.dumps({"t": "denied"})); await ws.close(); return ws
     log.info("badge %s online", a["device"]); await ws.send_str(json.dumps({"t": "ready"}))
     conv = None
+    await ws.send_str(json.dumps({"t": "suggest", "items": prompts.STARTERS.get(os.environ.get("TIA_START_LANG", "en"), prompts.STARTERS["en"])}, ensure_ascii=False))
     async with ClientSession() as http:
         async for m in ws:
             if m.type == WSMsgType.BINARY:
                 if conv and conv.ws and not conv.ws.closed: await conv.audio_in(m.data)
             elif m.type == WSMsgType.TEXT:
-                t = json.loads(m.data).get("t")
-                if t == "start":
+                msg = json.loads(m.data); t = msg.get("t")
+                if t == "ask" and str(msg.get("text", "")).strip():
+                    if not conv or not conv.ws or conv.ws.closed:
+                        conv = Conversation(ws, http)
+                        try: await conv.open()
+                        except Exception:
+                            log.exception("open failed"); conv = None
+                            await ws.send_str(json.dumps({"t": "error", "text": "voice service unavailable"})); continue
+                    await conv.ask(str(msg["text"]).strip()[:200])
+                elif t == "start":
                     if conv: await conv.close()
                     conv = Conversation(ws, http)
                     try: await conv.open()

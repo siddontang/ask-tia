@@ -18,3 +18,13 @@ TOOLS = [{
     "parameters": {"type": "object", "properties": {"query": {"type": "string", "description": "English keywords"}},
                    "required": ["query"], "additionalProperties": False},
     "strict": True}]
+
+# Questions shown on the badge for one tap, before the first question (TIA_START_LANG picks the set).
+STARTERS = {
+    "en": ["What is TiDB?", "Is TiDB MySQL compatible?", "How does TiDB scale?"],
+    "zh": ["TiDB 是什么？", "TiDB 兼容 MySQL 吗？", "TiDB 怎么扩容？"],
+}
+
+FOLLOWUPS = """You suggest what a visitor could ask Tia, TiDB's mascot, next. Given the visitor's last question and Tia's answer, write exactly 3 follow-up questions that go one step deeper into TiDB or TiDB Cloud (how it works, when to use it, trying it), each answerable from the TiDB docs and different from what was already asked.
+Write them in the language of the visitor's question. Keep each very short: at most 12 Chinese/Japanese characters, or at most 7 English words. Phrase them as the visitor would ask.
+Output only a JSON array of 3 strings."""
