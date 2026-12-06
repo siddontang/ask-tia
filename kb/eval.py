@@ -1,6 +1,6 @@
 """Run a fixed set of questions through relay/search.py and print the top hits (eyeball check).
    python kb/eval.py"""
-import os, time, psycopg, sys
+import os, time, sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "../relay")); from search import Searcher
 Q = [  # (english query the model would send, original question)
  ("how does TiDB scale out", "TiDB 怎么扩容？"),

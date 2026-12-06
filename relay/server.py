@@ -19,7 +19,9 @@ Badge protocol (one WebSocket, GET /badge):
 
 Environment: OPENAI_API_KEY, TIA_VOICE_ID, TIA_DATABASE_URL, TIA_MASTER_KEY (hex; derives every badge's secret).
 Optional: OPENAI_LIVE_MODEL, TIA_QUERY_MODEL, TIA_IDLE_S (60), TIA_DEVICE_DAILY_MIN (30), TIA_SERVICE_DAILY_MIN
-(400), TIA_CONVERSATION_MIN (10), TIA_REGISTER_PER_HOUR (5 per IP), TIA_START_LANG (en), PORT."""
+(400), TIA_CONVERSATION_MIN (10), TIA_REGISTER_PER_HOUR (5 per address), TIA_START_LANG (en), PORT,
+TIA_CLIENT_IP_HEADER: set it (e.g. x-forwarded-for) only behind a proxy that overwrites that header with the client's
+address; otherwise the address of the TCP peer is used for the registration limit."""
 import asyncio, base64, hmac, json, logging, os, re, secrets, time, array
 from aiohttp import web, ClientSession, WSMsgType
 import prompts
@@ -32,6 +34,8 @@ LIVE_URL = "wss://api.openai.com/v1/live/sessions"
 env = lambda k, d: float(os.environ.get(k, d))
 IDLE_S, DEVICE_DAY_S, SERVICE_DAY_S = env("TIA_IDLE_S", 60), env("TIA_DEVICE_DAILY_MIN", 30) * 60, env("TIA_SERVICE_DAILY_MIN", 400) * 60
 CONVERSATION_S, REGISTER_PER_HOUR = env("TIA_CONVERSATION_MIN", 10) * 60, env("TIA_REGISTER_PER_HOUR", 5)
+SHORTEST_S, GRACE_S = 60, 30   # no conversation with less than a minute left; she may finish a sentence past the end
+IP_HEADER = os.environ.get("TIA_CLIENT_IP_HEADER", "").strip()
 UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 MAC = re.compile(r"^[0-9A-F]{2}(:[0-9A-F]{2}){5}$")
 
@@ -89,13 +93,15 @@ def excerpt(text, query, limit):
 class Conversation:
     """One GPT-Live session for one badge conversation. GPT-Live delegates knowledge questions to the client (us):
     we search the docs for what the visitor just said and hand Tia the passages."""
-    def __init__(self, badge, http, device, lang):
+    def __init__(self, badge, http, device, lang, row, budget, cap):
+        """row: its conversations row; budget: seconds reserved for it; cap: the daily limit that cut the budget short."""
         self.badge, self.http, self.device, self.lang = badge, http, device, lang
-        self.ws = self.task = self.followup = self.row = None
+        self.row, self.budget, self.cap = row, budget, cap
+        self.ws = self.task = self.followup = None
         self.captions, self.you, self.fx = Captions(), Captions(), VoiceFX()   # Tia's and the visitor's captions
         self.state, self.started, self.last_activity, self.speaking_until = None, time.time(), time.time(), 0
         self.heard = ""                                   # everything the visitor said
-        self.utterance, self.tapped, self.tia_spoke = "", False, True   # the visitor's words since Tia last spoke
+        self.utterance, self.tia_spoke = "", True   # the visitor's words since Tia last spoke
         self.reply = ""                                   # Tia's words since the visitor last spoke
 
     async def send_badge(self, obj):
@@ -116,7 +122,6 @@ class Conversation:
             self.followup = asyncio.create_task(self.suggest_followups())
 
     async def open(self):
-        self.row = await db(store().start, self.device, self.lang)
         self.ws = await self.http.ws_connect(LIVE_URL, max_msg_size=0, headers={"Authorization": "Bearer " + os.environ["OPENAI_API_KEY"]})
         await self.ws.send_str(json.dumps({"type": "session.start", "session": {
             "model": os.environ.get("OPENAI_LIVE_MODEL", "gpt-live-1.1"), "instructions": prompts.live(self.lang),
@@ -131,30 +136,28 @@ class Conversation:
         return self.ws is not None and not self.ws.closed
 
     async def heartbeat(self):
-        """Keep the usage row current; at the per-conversation or daily limit, end the conversation once Tia is quiet.
-        Fails closed: if usage cannot be recorded twice in a row (about 30 s), the conversation ends."""
+        """Keep the conversation row current and end the conversation when its reserved time is up (once Tia is quiet,
+        at most GRACE_S later). Fails closed: if the row cannot be updated twice in a row (about 30 s), it ends."""
         failures = 0
         while self.open_:
             await asyncio.sleep(15)
             if not self.open_: break
-            why, unmetered = None, False
             try:
                 if not await db(store().beat, self.row):
                     log.info("%s: conversation taken over by a newer one", self.device); self.row = None
                     await self.close(); break
-                mine, total = await db(store().usage, self.device)
-                why = "device_day" if mine >= DEVICE_DAY_S else "service_day" if total >= SERVICE_DAY_S else None
                 failures = 0
             except Exception:
-                failures += 1; unmetered = failures >= 2
-                log.warning("usage update failed (%d in a row)", failures, exc_info=True)
-            if unmetered:
-                log.warning("%s: conversation ended: usage cannot be recorded", self.device)
-                await self.send_badge({"t": "error", "text": "voice service unavailable"})
-                await self.close(); break
-            if (why or time.time() - self.started > CONVERSATION_S) and self.state != "speaking":   # let her finish
-                log.info("%s: conversation ended by limit %s", self.device, why or "conversation")
-                if why: await self.send_badge({"t": "limit", "why": why})
+                failures += 1
+                log.warning("heartbeat failed (%d in a row)", failures, exc_info=True)
+                if failures >= 2:
+                    log.warning("%s: conversation ended: usage cannot be recorded", self.device)
+                    await self.send_badge({"t": "error", "text": "voice service unavailable"})
+                    await self.close(); break
+            over = time.time() - self.started - self.budget
+            if over >= GRACE_S or (over >= 0 and self.state != "speaking"):
+                log.info("%s: conversation ended by limit %s", self.device, self.cap or "conversation")
+                if self.cap: await self.send_badge({"t": "limit", "why": self.cap})
                 await self.close(); break
 
     async def audio_in(self, pcm):
@@ -195,7 +198,8 @@ class Conversation:
                 except Exception: log.warning("query rewrite failed", exc_info=True)
             rows = await db(searcher().search, q, original, 3)
             log.info("%s: search %r -> %s", self.device, q[:80], [r[0] for r in rows])
-            parts = [f"[{t} — {sec}] {excerpt(b, q, 620)}" for t, sec, u, b in rows]
+            # GPT-Live takes at most 500 tokens per context append: keep the passages to about 1,400 characters
+            parts = [f"[{t} — {sec}] {excerpt(b, q, 1400 // max(len(rows), 1) - len(t) - len(sec) - 6)}" for t, sec, u, b in rows]
             content = respell(("From the TiDB docs: " + " ".join(parts)) if parts else "The knowledge base has nothing on this.")
         except Exception:
             log.exception("search failed"); content = "The knowledge base is unavailable right now."
@@ -206,7 +210,7 @@ class Conversation:
     async def ask(self, text):
         """A question tapped on the badge: look it up first (GPT-Live doesn't delegate a question handed to it as
         text) and have Tia answer it aloud from the passages."""
-        self.utterance, self.tapped, self.tia_spoke, self.reply = text, True, False, ""
+        self.utterance, self.tia_spoke, self.reply = text, False, ""
         await self.send_badge({"t": "you", "text": text}); await self.set_state("thinking")
         content = await self.lookup(text, "tap")
         await self.ws.send_str(json.dumps({"type": "session.thinking.append", "delegation_id": None,
@@ -244,7 +248,7 @@ class Conversation:
                 elif ty == "session.input_transcript.delta":
                     # GPT-Live writes what it hears with Tia's respellings too ("Tie-D-B Cloud"): fix it like hers.
                     text = self.you(d["delta"]); self.last_activity = time.time()
-                    if self.tia_spoke: self.utterance, self.tapped, self.tia_spoke, self.reply = "", False, False, ""
+                    if self.tia_spoke: self.utterance, self.tia_spoke, self.reply = "", False, ""
                     self.heard += text; self.utterance += text
                     if text: await self.send_badge({"t": "you", "text": text})
                 elif ty == "session.delegation.created":
@@ -277,16 +281,15 @@ async def sign_in(ws, request):
         a = json.loads((await ws.receive(timeout=10)).data)
     except Exception:
         return None
-    ip = request.headers.get("x-forwarded-for", request.remote or "").split(",")[0].strip()
+    ip = (request.headers.get(IP_HEADER, "").split(",")[0].strip() if IP_HEADER else "") or request.remote or ""
     if a.get("t") == "register":
         uuid, mac = str(a.get("uuid", "")).lower(), str(a.get("mac", "")).upper()
         if not UUID.match(uuid) or not MAC.match(mac):
             log.warning("bad registration from %s", ip); return None
-        if await db(store().registrations_from, ip) >= REGISTER_PER_HOUR:
-            log.warning("too many registrations from %s", ip); return None
         device = "sg-" + uuid
-        key = await db(store().register, device, uuid, mac, str(a.get("fw", ""))[:40], ip)
-        if not key: return None
+        key, why = await db(store().register, device, uuid, mac, str(a.get("fw", ""))[:40], ip, REGISTER_PER_HOUR)
+        if not key:
+            log.warning("registration of %s from %s refused: %s", device, ip, why); return None
         log.info("registered %s", device)
         await ws.send_str(json.dumps({"t": "registered", "device": device, "secret": key}))
         return device
@@ -311,17 +314,16 @@ async def badge(request):
         await ws.send_str(json.dumps({"t": "suggest", "items": items}, ensure_ascii=False))
 
     async def begin():
-        """A new conversation, if this badge and the service are within today's limits."""
-        try: mine, total = await db(store().usage, device)
+        """A new conversation, if this badge and the service are within today's limits (its time is reserved first)."""
+        try: row, budget, cap = await db(store().start, device, lang, DEVICE_DAY_S, SERVICE_DAY_S, CONVERSATION_S, SHORTEST_S)
         except Exception:   # no metering, no conversation
             log.exception("usage check failed")
             await ws.send_str(json.dumps({"t": "error", "text": "voice service unavailable"})); return None
-        why = "device_day" if mine >= DEVICE_DAY_S else "service_day" if total >= SERVICE_DAY_S else None
-        if why:
-            log.info("%s: no conversation (%s)", device, why)
-            await ws.send_str(json.dumps({"t": "limit", "why": why})); await ws.send_str(json.dumps({"t": "state", "s": "idle"}))
+        if row is None:
+            log.info("%s: no conversation (%s)", device, cap)
+            await ws.send_str(json.dumps({"t": "limit", "why": cap})); await ws.send_str(json.dumps({"t": "state", "s": "idle"}))
             return None
-        c = Conversation(ws, http, device, lang)
+        c = Conversation(ws, http, device, lang, row, budget, cap)
         try: await c.open(); return c
         except Exception:
             log.exception("open failed"); await c.close()

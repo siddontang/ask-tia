@@ -6,30 +6,32 @@ import argparse, asyncio, hashlib, hmac, json, time, wave
 from pathlib import Path
 import aiohttp
 
-KEYS = Path.home() / ".tia/sim-device.json"   # {url: {"device":..., "secret":...}}
-UUID = "00000000-0000-4000-8000-00000000517a"
+KEYS = Path.home() / ".tia/sim-device.json"   # {url or url#n: {"device":..., "secret":...}}
 
-async def sign_in(ws, url):
+async def sign_in(ws, url, badge=0):
+    """Badge n is its own simulated device (runs in parallel need different ones: a badge has one conversation)."""
     n = json.loads((await ws.receive()).data)["n"]
     keys = json.loads(KEYS.read_text()) if KEYS.exists() else {}
-    me = keys.get(url)
+    slot = url if badge == 0 else f"{url}#{badge}"
+    me = keys.get(slot)
     if me:
         mac = hmac.new(bytes.fromhex(me["secret"]), n.encode(), hashlib.sha256).hexdigest()
         await ws.send_str(json.dumps({"t": "auth", "device": me["device"], "mac": mac}))
     else:
-        await ws.send_str(json.dumps({"t": "register", "uuid": UUID, "mac": "02:00:00:00:51:7A", "fw": "sim"}))
+        await ws.send_str(json.dumps({"t": "register", "uuid": f"00000000-0000-4000-8000-{0x517a + (badge << 16):012x}",
+                                      "mac": f"02:00:00:{badge:02X}:51:7A", "fw": "sim"}))
     while True:
         d = json.loads((await ws.receive()).data)
         if d["t"] == "registered":
-            keys[url] = {"device": d["device"], "secret": d["secret"]}; KEYS.write_text(json.dumps(keys)); KEYS.chmod(0o600)
+            keys[slot] = {"device": d["device"], "secret": d["secret"]}; KEYS.write_text(json.dumps(keys)); KEYS.chmod(0o600)
         elif d["t"] in ("ready", "denied"):
             return d["t"] == "ready"
 
-async def run(url, question=None, pcm=None, lang=None, timeout=45):
+async def run(url, question=None, pcm=None, lang=None, timeout=45, badge=0):
     """Returns (Tia's caption text, her audio as PCM16 16 kHz, events)."""
     t0 = time.time(); tia, audio, events, last = "", bytearray(), [], None
     async with aiohttp.ClientSession() as http, http.ws_connect(url, max_msg_size=0) as ws:
-        if not await sign_in(ws, url): raise SystemExit("denied")
+        if not await sign_in(ws, url, badge): raise SystemExit("denied")
         if lang: await ws.send_str(json.dumps({"t": "lang", "v": lang}))
         started = False
         async def feed():

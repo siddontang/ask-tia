@@ -31,9 +31,10 @@ environment (keep them in a file outside the repo, e.g. `~/.tia/.env`):
 | --- | --- |
 | `OPENAI_API_KEY`, `TIA_VOICE_ID` | GPT-Live and Tia's voice |
 | `TIA_DATABASE_URL` | Postgres: the knowledge base, badges, usage and questions (tables are created on first use) |
-| `TIA_MASTER_KEY` | 64 hex characters; every badge's secret is derived from it. Changing it signs every badge out (they re-register). |
-| `TIA_DEVICE_DAILY_MIN` (30), `TIA_SERVICE_DAILY_MIN` (400), `TIA_CONVERSATION_MIN` (10) | Talk-time limits: per badge per day, for the whole service per day (UTC), per conversation |
-| `TIA_REGISTER_PER_HOUR` (5) | New badges per IP address per hour |
+| `TIA_MASTER_KEY` | 64 hex characters; every badge's secret is derived from it. Changing it signs every badge out, and each one then needs `relay/admin.py reset` before it can register again. |
+| `TIA_DEVICE_DAILY_MIN` (30), `TIA_SERVICE_DAILY_MIN` (400), `TIA_CONVERSATION_MIN` (10) | Talk-time limits: per badge per day, for the whole service per day (UTC), per conversation. Each conversation reserves its time when it starts, so the daily limits are hard. |
+| `TIA_REGISTER_PER_HOUR` (5) | New badges per client address per hour |
+| `TIA_CLIENT_IP_HEADER` | Behind a proxy that overwrites this header with the client's address (Vercel: `x-forwarded-for`, set by `deploy.py`). Unset: the TCP peer's address. |
 | `TIA_IDLE_S` (60), `TIA_START_LANG` (`en`), `OPENAI_LIVE_MODEL`, `TIA_QUERY_MODEL`, `PORT` | Optional |
 
 ```
@@ -48,14 +49,17 @@ python3 kb/chunk.py pingcap-docs > kb/chunks.jsonl && .venv/bin/python kb/build.
 .venv/bin/python relay/server.py                              # ws://127.0.0.1:8080/badge
 .venv/bin/python relay/sim.py ws://127.0.0.1:8080/badge ask "What is TiDB?"   # act as a badge
 .venv/bin/python relay/stats.py 30                            # badges, usage, most asked questions
+.venv/bin/python relay/admin.py reset sg-<uuid>                # a badge that lost its secret may register again
 ```
 
 `relay/Dockerfile` runs it anywhere that keeps WebSockets open; `relay/deploy.py` deploys it to Vercel as a container.
 
 **Which badges can use it.** A badge registers with its factory UUID and MAC address and gets its own secret, which it
 keeps in NVS; after that it signs in with HMAC challenge-response. Sugarat badges have no hardware attestation, so this
-keeps out casual use but not someone who imitates the protocol: the talk-time limits are what bound the cost. To shut
-out one badge, set `blocked = true` on its row in `devices`; to make it register again, increase its `gen`.
+keeps out casual use but not someone who imitates the protocol: the talk-time limits are what bound the cost. A badge
+registers once: a second registration of the same badge is refused, so nobody can take over a registered badge's
+identity. If a badge loses its secret (its flash was erased), run `relay/admin.py reset sg-<uuid>` and it registers again
+at its next sign-in. `relay/admin.py block sg-<uuid>` shuts one badge out.
 
 **What is recorded.** For the statistics, the relay stores each badge's id, MAC, firmware version and last IP, the
 length of each conversation, and the text of each question that Tia looked up in the docs (transcribed by GPT-Live;

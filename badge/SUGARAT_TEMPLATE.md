@@ -21,8 +21,9 @@ What changed from the foundation:
 - Removed from the foundation: the app template, the persistence example and its components that this app does not use
   (game, pixel-art and Wi-Fi setup UI libraries).
 
-No credentials, personal paths, build outputs or device dumps are distributed: tools/build.sh reads the relay address
-and the badge identity from ~/.tia/.env and writes them only into build/.
+No credentials, personal paths, build outputs or device dumps are distributed. The image holds no secret: each badge
+registers itself with the relay on first use and keeps its own secret in NVS. tools/build.sh takes an optional relay
+address (TIA_RELAY_WS) from the environment or ~/.tia/.env.
 
 A successful build establishes compilation only. Back up a device before writing it (see the repository README) and
 verify boot, display, touch, audio and the relay link on the badge.

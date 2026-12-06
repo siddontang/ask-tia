@@ -11,12 +11,15 @@ truth for which apps are installed and rebuilds its catalog from it at boot.
 
 Re-running updates the app in place (the slot is reused when it already holds tidb.tia).
 Take a full backup first: esptool read_flash 0x0 0x2000000 backup.bin.
+Needs esptool: run it in a shell with ESP-IDF exported (esptool.py on PATH), or set ESPTOOL="python -m esptool".
 """
-import argparse, hashlib, struct, subprocess, sys, tempfile, zlib
+import argparse, hashlib, os, shutil, struct, subprocess, sys, tempfile, zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-ESPTOOL = [str(Path.home() / ".cache/ai-passport-tools/espressif/python_env/idf5.5_py3.13_env/bin/python"), "-m", "esptool"]
+# esptool from $ESPTOOL, else the one an exported ESP-IDF puts on PATH, else the esptool module of this Python
+ESPTOOL = (os.environ["ESPTOOL"].split() if os.environ.get("ESPTOOL") else
+           [shutil.which("esptool.py")] if shutil.which("esptool.py") else [sys.executable, "-m", "esptool"])
 PT_ADDR, PT_SECTOR = 0x8000, 0x1000
 JOURNAL_ADDR, JOURNAL_SIZE = 0xFE2000, 0x4000
 COVER_BYTES = 0xE000

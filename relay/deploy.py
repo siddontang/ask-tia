@@ -38,6 +38,9 @@ def main():
         env = [{"key": k, "value": os.environ[k], "type": "sensitive", "target": ["production"]} for k in SECRETS]
         call("POST", f"/v10/projects/{project}/env?teamId={TEAM}&upsert=true", token, env)
         print("set", ", ".join(SECRETS)); return
+    # Vercel overwrites X-Forwarded-For with the client's address, so the relay may trust it (registration limit).
+    call("POST", f"/v10/projects/{project}/env?teamId={TEAM}&upsert=true", token,
+         [{"key": "TIA_CLIENT_IP_HEADER", "value": "x-forwarded-for", "type": "plain", "target": ["production"]}])
     refs = []
     for name in FILES:
         data = (HERE / name).read_bytes(); sha = hashlib.sha1(data).hexdigest()
