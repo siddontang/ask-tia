@@ -8,15 +8,8 @@ idf_component_register(
     SRCS
         "main.c"
 
-        # --- 应用层小工具（不注册成「应用」，只被 main.c / 页面调用）---
-        # app_data_store：持久化数据的参考实现（appdata 优先，拿不到退 NVS）
-        "app_data_store.c"
-
         # --- 应用注册表（新增应用要在这里接线） ---
         "apps/apps_registry.c"
-
-        # --- 应用骨架（开发者二次开发模板，始终编译以便参考） ---
-        "apps/app_template.c"
 
         # --- helloapp 应用（本工程唯一应用：开机直入） ---
         "apps/ui_helloapp.cc"

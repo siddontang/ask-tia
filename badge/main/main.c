@@ -35,7 +35,6 @@
 #include "sdgoods_board.h"    /* 平台层：板级支持包总入口 */
 #include "sdgoods_launcher.h" /* 平台层：多应用动态插槽（开机自校验 + 孤儿清理） */
 #include "apps_registry.h"    /* 应用层：应用清单与首屏接线 */
-#include "app_data_store.h"   /* 应用层：持久化数据示例（appdata 优先，退 NVS） */
 #include "build_version.h"    /* 自动生成：版本号 + SDGOODS 品牌信息 */
 #include "sugarat_audio.h"
 #include "tia_link.h"

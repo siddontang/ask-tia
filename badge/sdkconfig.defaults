@@ -73,4 +73,5 @@ CONFIG_SUGARAT_WIFI_MAX_TX_POWER_DBM=15
 
 CONFIG_LWIP_TCP_SND_BUF_DEFAULT=32768
 
-CONFIG_ESP_WS_CLIENT_SEPARATE_TX_LOCK=y
+# One lock for the WebSocket client: with a separate TX lock a send can race the transport closing and crash in mbedtls.
+# CONFIG_ESP_WS_CLIENT_SEPARATE_TX_LOCK is not set
