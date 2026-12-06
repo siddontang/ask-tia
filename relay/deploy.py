@@ -9,7 +9,7 @@ import argparse, hashlib, json, os, sys, time, urllib.error, urllib.request
 from pathlib import Path
 HERE = Path(__file__).resolve().parent
 API = "https://api.vercel.com"; TEAM = os.environ.get("VERCEL_TEAM_ID", ""); NAME = "ask-tia-relay"
-FILES = ["Dockerfile", "requirements.txt", "server.py", "prompts.py", "search.py"]
+FILES = ["Dockerfile", "requirements.txt", "server.py", "prompts.py", "search.py", "voicefx.py"]
 SECRETS = ["OPENAI_API_KEY", "TIA_VOICE_ID", "TIA_DATABASE_URL", "TIA_DEVICES"]
 
 def call(method, path, token, body=None, data=None, headers=None):

@@ -1,2 +1,4 @@
 aiohttp==3.13.5
 psycopg[binary]==3.2.13
+numpy==2.0.2
+pedalboard==0.9.17

@@ -14,9 +14,10 @@ Badge protocol (one WebSocket, GET /badge):
                   {"t":"error","text":"..."}
 Environment: OPENAI_API_KEY, TIA_VOICE_ID, TIA_DATABASE_URL, TIA_DEVICES ({"<device id>":"<hex secret>"}),
 optional OPENAI_LIVE_MODEL, TIA_BACKEND_MODEL, TIA_IDLE_S, PORT."""
-import asyncio, base64, hashlib, hmac, json, logging, os, secrets, time, array
+import asyncio, base64, hashlib, hmac, json, logging, os, re, secrets, time, array
 from aiohttp import web, ClientSession, WSMsgType
 import prompts
+from voicefx import VoiceFX
 from search import Searcher
 
 log = logging.getLogger("tia")
@@ -36,6 +37,20 @@ def searcher():
 def devices():
     return json.loads(os.environ.get("TIA_DEVICES", "{}"))
 
+STOP = set("the a an and or of to in for on with is are was be do does did how what which when why who can i you my your it its this that from by at as get much many tidb".split())
+
+def excerpt(text, query, limit):
+    """The sentences of a doc passage that share the most words with the query, in their original order
+    (GPT-Live takes at most ~500 tokens per hand-off, so whole passages don't fit)."""
+    words = {w for w in re.findall(r"[a-z0-9]+", query.lower()) if len(w) > 2 and w not in STOP}
+    sents = [x for x in re.split(r"(?<=[.!?:])\s+", " ".join(text.split())) if x]
+    ranked = sorted(range(len(sents)), key=lambda i: (-len(words & set(re.findall(r"[a-z0-9]+", sents[i].lower()))), i))
+    keep, used = set(), 0
+    for i in ranked:
+        if used + len(sents[i]) > limit and keep: continue
+        keep.add(i); used += len(sents[i]) + 1
+    return " ".join(sents[i] for i in sorted(keep))[:limit]
+
 def caption(s):
     for a, b in FIXES: s = s.replace(a, b)
     return s
@@ -47,7 +62,8 @@ class Conversation:
         self.heard, self.last_activity, self.state, self.speaking_until = "", time.time(), None, 0
         self.turn = {}
         self.utterance, self.tia_spoke = "", True   # the user's words since Tia last spoke
-        self.reply, self.followup = "", None          # Tia's words since the user last spoke; pending suggestion task   # timing of the current turn: seconds since the user's last words were transcribed
+        self.reply, self.followup = "", None
+        self.fx = VoiceFX()   # pitch + brightness for the badge speaker (TIA_PITCH_ST)          # Tia's words since the user last spoke; pending suggestion task   # timing of the current turn: seconds since the user's last words were transcribed
 
     def mark(self, name):
         if "heard" in self.turn and name not in self.turn: self.turn[name] = round(time.time() - self.turn["heard"], 2)
@@ -146,12 +162,8 @@ class Conversation:
                 try: q, original = (await self.english_query(q)) or q, q
                 except Exception: log.warning("query rewrite failed", exc_info=True)
             rows = await asyncio.get_running_loop().run_in_executor(None, searcher().search, q, original, 3)
-            parts, budget = [], 1600
-            for t, sec, u, b in rows:
-                piece = f"[{t} — {sec}] {' '.join(b.split())}"[:budget]
-                parts.append(piece); budget -= len(piece)
-                if budget < 200: break
-            content = ("Docs say: " + " ".join(parts)) if parts else "The knowledge base has nothing on this."
+            parts = [f"[{t} — {sec}] {excerpt(b, q, 620)}" for t, sec, u, b in rows]
+            content = ("From the TiDB docs: " + " ".join(parts)) if parts else "The knowledge base has nothing on this."
             log.info("search %r -> %s", q[:80], [r[0] for r in rows])
         except Exception:
             log.exception("search failed"); content = "The knowledge base is unavailable right now."
@@ -173,7 +185,8 @@ class Conversation:
                         await self.set_state("listening")
                     # Only Tia's speech goes to the badge (GPT-Live streams silence too): the badge mutes its
                     # microphone while her voice is queued, so silence would keep it deaf.
-                    if self.state == "speaking" and not self.badge.closed: await self.badge.send_bytes(pcm)
+                    out = self.fx(pcm)   # every delta goes through, silence too, so the effect stays in time
+                    if self.state == "speaking" and out and not self.badge.closed: await self.badge.send_bytes(out)
                 elif ty == "session.output_transcript.delta":
                     self.tia_spoke = True; self.reply += d["delta"]
                     await self.send_badge({"t": "tia", "text": caption(d["delta"])})
