@@ -1,29 +1,21 @@
-# main/ —— 应用层（二次开发主要在这里）
-#
-# 平台层（屏 / 触摸 / 音频 / LVGL 移植 / 应用框架 / 字体）是独立组件：
-#   components/sdgoods_board/
-# 应用层通过 REQUIRES sdgoods_board 使用它，一行 #include "sdgoods_board.h" 即可。
+# main/: the Ask Tia application. Board drivers, LVGL port and the app shell come from components/sdgoods_board.
 
 idf_component_register(
     SRCS
         "main.c"
 
-        # --- 应用注册表（新增应用要在这里接线） ---
-        "apps/apps_registry.c"
-
-        # --- helloapp 应用（本工程唯一应用：开机直入） ---
-        "apps/ui_helloapp.cc"
+        "apps/apps_registry.c"   # wires the screen into the platform
+        "apps/ask_tia.cc"        # the Ask Tia screen
         "tianyi/launcher_descriptor.c" "tianyi/round_view.cc" "tianyi/stripe_canvas.cc"
         "tianyi/anime_runtime.cc" "tianyi/font_runtime.cc"
 
     EMBED_FILES "tianyi/font.z" "tianyi/anime.z"
     INCLUDE_DIRS
         "tianyi"
-        "apps"                  # 让 #include "ui_xxx.h" 直接可用
-        "."                     # 让 #include "app_data_store.h" 直接可用
+        "apps"
 
     REQUIRES
-        sugarat_audio tia_link sugarat_wifi esp_rom
+        sugarat_audio tia_link sugarat_wifi
         sdgoods_board
         sdgoods_launcher
         driver

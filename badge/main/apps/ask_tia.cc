@@ -1,6 +1,6 @@
 /* Ask Tia: Tia's round portrait, state and captions over the relay link (components/tia_link).
  * The BSP shell remains the owner of power, Exit and volume. */
-#include "ui_helloapp.h"
+#include "ask_tia.h"
 extern "C" {
 #include "sdgoods_board.h"
 #include "sdgoods_cc.h"
@@ -169,7 +169,7 @@ void tapped(lv_event_t*) {
 }
 
 }
-extern "C" void ui_helloapp_start() {
+extern "C" void ask_tia_start() {
     if(screen){lv_scr_load(screen);return;}
     font=tianyi_font_init();art=tianyi::InitPortrait();
     load_language();tia_link_set_language(kLangCode[lang]);
@@ -189,10 +189,10 @@ extern "C" void ui_helloapp_start() {
         lv_obj_add_event_cb(band,top_band,LV_EVENT_SHORT_CLICKED,nullptr);
     }
     sdgoods_set_power_short_handler(side_key);
-    last_ms=0;active_ms=now_ms();ui_helloapp_poll();
+    last_ms=0;active_ms=now_ms();ask_tia_poll();
     ESP_LOGI("tianyi","Ask Tia ready; side key pauses/resumes; tap to talk; swipe down for volume and Exit");
 }
-extern "C" void ui_helloapp_poll() {
+extern "C" void ask_tia_poll() {
     if(!screen) return;
     const uint32_t now=esp_timer_get_time()/1000;
     if(last_ms&&now-last_ms<40) return;
