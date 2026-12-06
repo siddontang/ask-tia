@@ -20,6 +20,9 @@ from search import Searcher
 log = logging.getLogger("tia")
 LIVE_URL = "wss://api.openai.com/v1/live/sessions"
 IDLE_S = float(os.environ.get("TIA_IDLE_S", "60"))
+# "client": the relay answers GPT-Live's delegations itself (search the user's words, hand back the passages);
+# "responses": a backend model rewrites the query, calls search_tidb_kb and summarises (slower, ~1.5 s more).
+DELEGATION = os.environ.get("TIA_DELEGATION", "client")
 FIXES = (("Tie-Dee-Bee", "TiDB"), ("Tie-dee-bee", "TiDB"), ("Tie - Dee - Bee", "TiDB"), ("Tie-K-V", "TiKV"), ("Tie-flash", "TiFlash"))
 _searcher = None
 
@@ -40,13 +43,25 @@ class Conversation:
     def __init__(self, badge, http):
         self.badge, self.http, self.ws, self.task = badge, http, None, None
         self.heard, self.last_activity, self.state, self.speaking_until = "", time.time(), None, 0
+        self.turn = {}
+        self.utterance, self.tia_spoke = "", True   # the user's words since Tia last spoke   # timing of the current turn: seconds since the user's last words were transcribed
+
+    def mark(self, name):
+        if "heard" in self.turn and name not in self.turn: self.turn[name] = round(time.time() - self.turn["heard"], 2)
 
     async def send_badge(self, obj):
-        if not self.badge.closed: await self.badge.send_str(json.dumps(obj, ensure_ascii=False))
+        try:
+            if not self.badge.closed: await self.badge.send_str(json.dumps(obj, ensure_ascii=False))
+        except ConnectionError:
+            pass   # the badge went away; the conversation is closing
 
     async def set_state(self, s):
         if s != self.state:
-            self.state = s; await self.send_badge({"t": "state", "s": s})
+            prev, self.state = self.state, s; await self.send_badge({"t": "state", "s": s})
+            self.mark(s if s != "speaking" or "speaking" not in self.turn else "speaking_again")
+            if prev == "speaking" and s == "listening" and self.turn:
+                timing = {k: v for k, v in self.turn.items() if k != "heard"}
+                log.info("turn timing %s", timing); await self.send_badge({"t": "timing", **timing})
 
     async def open(self):
         self.ws = await self.http.ws_connect(LIVE_URL, max_msg_size=0,
@@ -54,9 +69,11 @@ class Conversation:
         await self.ws.send_str(json.dumps({"type": "session.start", "session": {
             "model": os.environ.get("OPENAI_LIVE_MODEL", "gpt-live-1.1"), "instructions": prompts.LIVE,
             "audio": {"format": {"type": "audio/pcm", "rate": 16000}, "output": {"voice": {"id": os.environ["TIA_VOICE_ID"]}}},
-            "delegation": {"type": "responses", "responses": {
+            "delegation": {"type": "client"} if DELEGATION == "client" else {"type": "responses", "responses": {
                 "model": os.environ.get("TIA_BACKEND_MODEL", "gpt-6-luna"), "instructions": prompts.BACKEND,
-                "tools": prompts.TOOLS, "tool_choice": "auto", "parallel_tool_calls": False}}}}))
+                "tools": prompts.TOOLS, "tool_choice": "auto", "parallel_tool_calls": False,
+                "reasoning": {"effort": os.environ.get("TIA_BACKEND_EFFORT", "minimal")}, "service_tier": os.environ.get("TIA_BACKEND_TIER", "priority"),
+                "text": {"verbosity": "low"}}}}}))
         self.task = asyncio.create_task(self.pump())
         await self.set_state("listening")
 
@@ -65,17 +82,50 @@ class Conversation:
             await self.ws.send_str(json.dumps({"type": "session.input_audio.append", "audio": base64.b64encode(pcm).decode()}))
 
     async def tool(self, item):
-        await self.set_state("thinking")
+        await self.set_state("thinking"); self.mark("search_start")
         try:
             q = json.loads(item["arguments"]).get("query", "")
             rows = await asyncio.get_running_loop().run_in_executor(None, searcher().search, q, self.heard[-300:] or None)
             out = {"hits": [{"title": t, "section": s, "text": b[:1500]} for t, s, u, b in rows]}
+            self.mark("search_done")
             log.info("search %r -> %s", q, [h["title"] for h in out["hits"]])
         except Exception as e:
             log.exception("search failed"); out = {"error": "knowledge base unavailable"}
         await self.ws.send_str(json.dumps({"type": "response.item.create", "item": {
             "type": "function_call_output", "call_id": item["call_id"], "output": json.dumps(out, ensure_ascii=False)}}))
         await self.ws.send_str(json.dumps({"type": "response.create"}))
+
+    async def english_query(self, text):
+        """The docs are English: turn a Chinese/Japanese/... question into English keywords (~0.5 s)."""
+        body = {"model": os.environ.get("TIA_QUERY_MODEL", "gpt-4.1-mini"), "max_output_tokens": 40,
+                "input": "Rewrite as a short English keyword search query for the TiDB documentation. Output only the query.\n\n" + text}
+        async with self.http.post("https://api.openai.com/v1/responses", json=body, timeout=3,
+                                  headers={"Authorization": "Bearer " + os.environ["OPENAI_API_KEY"]}) as r:
+            d = await r.json()
+        return " ".join(c["text"] for o in d.get("output", []) if o.get("type") == "message" for c in o["content"]).strip()
+
+    async def answer(self, delegation_id):
+        """Client delegation: look up what the user just asked and give Tia the passages to answer from."""
+        await self.set_state("thinking"); self.mark("search_start")
+        q = self.utterance.strip() or self.heard[-200:]
+        try:
+            original = None
+            if not q.isascii():
+                try: q, original = (await self.english_query(q)) or q, q
+                except Exception: log.warning("query rewrite failed", exc_info=True)
+            rows = await asyncio.get_running_loop().run_in_executor(None, searcher().search, q, original, 3)
+            parts, budget = [], 1600
+            for t, sec, u, b in rows:
+                piece = f"[{t} — {sec}] {' '.join(b.split())}"[:budget]
+                parts.append(piece); budget -= len(piece)
+                if budget < 200: break
+            content = ("Docs say: " + " ".join(parts)) if parts else "The knowledge base has nothing on this."
+            log.info("search %r -> %s", q[:80], [r[0] for r in rows])
+        except Exception:
+            log.exception("search failed"); content = "The knowledge base is unavailable right now."
+        self.mark("search_done")
+        await self.ws.send_str(json.dumps({"type": "session.commentary.append", "delegation_id": delegation_id,
+                                           "content": content}, ensure_ascii=False))
 
     async def pump(self):
         try:
@@ -93,12 +143,19 @@ class Conversation:
                     # microphone while her voice is queued, so silence would keep it deaf.
                     if self.state == "speaking" and not self.badge.closed: await self.badge.send_bytes(pcm)
                 elif ty == "session.output_transcript.delta":
+                    self.tia_spoke = True
                     await self.send_badge({"t": "tia", "text": caption(d["delta"])})
                 elif ty == "session.input_transcript.delta":
                     self.heard += d["delta"]; self.last_activity = time.time()
+                    if self.tia_spoke: self.utterance, self.tia_spoke = "", False
+                    self.utterance += d["delta"]
+                    if self.state != "speaking" and "speaking" in self.turn: self.turn = {}
+                    self.turn["heard"] = time.time()
                     await self.send_badge({"t": "you", "text": d["delta"]})
                 elif ty == "session.delegation.created":
-                    await self.set_state("thinking")
+                    self.mark("delegated"); await self.set_state("thinking")
+                    dg = d.get("delegation", {})
+                    if dg.get("target") == "client": asyncio.create_task(self.answer(dg.get("id")))
                 elif ty == "response.event":
                     e = d["event"]
                     if e.get("type") == "response.output_item.done" and e.get("item", {}).get("type") == "function_call":
