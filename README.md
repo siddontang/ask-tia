@@ -1,6 +1,7 @@
 # Ask Tia
 
-A badge app: talk to Tia, TiDB's mascot, and she answers TiDB questions in English (or Chinese when you ask in Chinese), in her own voice.
+A badge app: talk to Tia, TiDB's mascot, and she answers TiDB questions in her own voice, in the language picked on the badge
+(Auto = English unless you ask in another language; or English, 中文, 日本語).
 
 - `PROFILE.md` — Tia's character (the source for prompts and voice). `DESIGN.md` — the design.
 - `kb/` — the knowledge base: `chunk.py` picks and cuts the pingcap/docs checkout, `build.py` writes one file per doc to the
@@ -35,5 +36,10 @@ second app after TiDB Companion.
 `build.sh` compiles the badge's device id and secret (`TIA_DEVICE_ID`, `TIA_DEVICE_SECRET`) into the image, so never share
 `badge/build/`. The relay knows each badge by `TIA_DEVICES`; change a badge's secret there to lock out a lost badge.
 
-Relay settings: `TIA_PITCH_ST` (semitones, default 0), `TIA_START_LANG` (starter questions, `en`), `TIA_IDLE_S` (60).
-Tia answers in English unless asked in Chinese.
+On the badge: tap Tia to talk, tap a question to ask it, tap the pill at the top to change language (kept across
+restarts), side button pauses, swipe down for volume and Exit. The screen dims after 30 s idle and turns off after 60 s;
+a tap or the side button wakes it. `badge/tools/extend_font.py` adds glyphs (Japanese kanji, kana) to the screen font.
+
+Relay settings: `TIA_PITCH_ST` (semitones, default 0), `TIA_START_LANG` (Auto starter questions, `en`), `TIA_IDLE_S` (60).
+Tia says TiDB as "Tie-D-B": the relay gives her that respelling and turns it back into TiDB in captions
+(`relay/pron_eval.py` scores pronunciation with an audio model).
