@@ -1,7 +1,7 @@
-"""Run a fixed set of questions through kb/search.py and print the top hits (eyeball check).
+"""Run a fixed set of questions through relay/search.py and print the top hits (eyeball check).
    python kb/eval.py"""
 import os, time, psycopg, sys
-sys.path.insert(0, os.path.dirname(__file__)); from search import Searcher
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "../relay")); from search import Searcher
 Q = [  # (english query the model would send, original question)
  ("how does TiDB scale out", "TiDB 怎么扩容？"),
  ("is TiDB compatible with MySQL", "TiDB 兼容 MySQL 吗？"),

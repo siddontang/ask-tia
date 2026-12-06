@@ -1,6 +1,6 @@
 """Hybrid search over the Ask Tia knowledge base: vector (OpenAI text-embedding-3-small, 512 dims) and
 English full text run in parallel, merged by reciprocal-rank fusion.
-   python kb/search.py "how does TiDB scale out" ["TiDB 怎么扩容"]"""
+   python relay/search.py "how does TiDB scale out" ["TiDB 怎么扩容"]"""
 import concurrent.futures as cf, json, os, re, sys, time, urllib.request
 import psycopg
 

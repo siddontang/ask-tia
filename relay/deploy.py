@@ -2,15 +2,15 @@
 """Deploy the Ask Tia relay to Vercel (a container built from relay/Dockerfile).
     set -a; source ~/.tia/.env; set +a
     python3 relay/deploy.py --create   # once: make the Vercel project, writes VERCEL_TIA_PROJECT_ID to ~/.tia/.env
-    python3 relay/deploy.py --secrets  # copy OPENAI_API_KEY, TIA_VOICE_ID, TIA_DATABASE_URL, TIA_DEVICES to the project
+    python3 relay/deploy.py --secrets  # copy OPENAI_API_KEY, TIA_VOICE_ID, TIA_DATABASE_URL, TIA_MASTER_KEY to the project
     python3 relay/deploy.py            # upload relay/ and deploy to production
 Needs VERCEL_TOKEN and VERCEL_TEAM_ID in the environment."""
 import argparse, hashlib, json, os, sys, time, urllib.error, urllib.request
 from pathlib import Path
 HERE = Path(__file__).resolve().parent
 API = "https://api.vercel.com"; TEAM = os.environ.get("VERCEL_TEAM_ID", ""); NAME = "ask-tia-relay"
-FILES = ["Dockerfile", "requirements.txt", "server.py", "prompts.py", "search.py", "voicefx.py"]
-SECRETS = ["OPENAI_API_KEY", "TIA_VOICE_ID", "TIA_DATABASE_URL", "TIA_DEVICES"]
+FILES = ["Dockerfile", "requirements.txt", "server.py", "prompts.py", "search.py", "store.py", "voicefx.py"]
+SECRETS = ["OPENAI_API_KEY", "TIA_VOICE_ID", "TIA_DATABASE_URL", "TIA_MASTER_KEY"]
 
 def call(method, path, token, body=None, data=None, headers=None):
     req = urllib.request.Request(API + path, method=method,
