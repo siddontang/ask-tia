@@ -136,7 +136,10 @@ class Conversation:
             lang = "English" if self.utterance.isascii() else "the same language as the visitor's question"
             out = await self.quick(prompts.FOLLOWUPS + f"\nWrite the questions in {lang}.",
                                    f"Visitor: {self.utterance.strip()}\nTia: {self.reply.strip()}", 120)
-            items = [str(x).strip() for x in json.loads(out[out.find("["):out.rfind("]") + 1])][:3]
+            cands = [str(x).strip() for x in json.loads(out[out.find("["):out.rfind("]") + 1]) if str(x).strip()]
+            # the model often ignores the length limit: keep the ones that fit one line, then the shortest
+            fits = lambda q: len(q) <= (28 if q.isascii() else 12)
+            items = ([q for q in cands if fits(q)] + sorted((q for q in cands if not fits(q)), key=len))[:3]
             if items: await self.send_badge({"t": "suggest", "items": items}); log.info("suggest %s", items)
         except asyncio.CancelledError:
             raise
