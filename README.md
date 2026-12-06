@@ -34,7 +34,7 @@ environment (keep them in a file outside the repo, e.g. `~/.tia/.env`):
 | `OPENAI_API_KEY`, `TIA_VOICE_ID` | GPT-Live and Tia's voice |
 | `TIA_DATABASE_URL` | Postgres: the knowledge base, badges, usage and questions (tables are created on first use) |
 | `TIA_MASTER_KEY` | 64 hex characters; every badge's secret is derived from it. Changing it signs every badge out, and each one then needs `relay/admin.py reset` before it can register again. |
-| `TIA_DEVICE_DAILY_MIN` (30), `TIA_SERVICE_DAILY_MIN` (400), `TIA_CONVERSATION_MIN` (10) | Talk-time limits: per badge per day, for the whole service per day (UTC), per conversation. Each conversation reserves its time when it starts, so the daily limits are hard. |
+| `TIA_DEVICE_DAILY_MIN` (30), `TIA_SERVICE_DAILY_MIN` (400), `TIA_CONVERSATION_MIN` (10) | Talk-time limits: per badge per day, for the whole service per day (UTC), per conversation. Each conversation reserves its time when it starts, so the daily limits are hard. `relay/admin.py unlimited sg-<uuid>` takes a badge (your own) off the daily limits. |
 | `TIA_REGISTER_PER_HOUR` (5) | New badges per client address per hour |
 | `TIA_CLIENT_IP_HEADER` | Behind a proxy that overwrites this header with the client's address (Vercel: `x-forwarded-for`, set by `deploy.py`). Unset: the TCP peer's address. |
 | `TIA_IDLE_S` (60), `TIA_START_LANG` (`en`), `OPENAI_LIVE_MODEL`, `TIA_QUERY_MODEL`, `PORT` | Optional |

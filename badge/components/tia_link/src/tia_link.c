@@ -80,6 +80,7 @@ static volatile uint32_t s_epoch;
 static bool s_want_open, s_network, s_audio_on;
 static volatile bool s_paused;
 static volatile bool s_conversation;  /* a conversation is open on the relay */
+static bool s_resume;                 /* start one on the next sign-in: the app just opened, or the link dropped mid-conversation */
 static unsigned s_failures;
 static int64_t s_retry_at_us, s_ready_deadline_us;
 
@@ -487,6 +488,9 @@ static void audio_on(bool on)
 
 static void link_down(void)
 {
+    /* A reconnect resumes only a conversation the link cut off: the relay drops idle links every few minutes,
+       and opening a conversation each time would use up the badge's daily time with nobody talking. */
+    if (s_signed_in) s_resume = s_conversation;
     tianyi_captions_cancel();
     s_caption_open = false;
     xSemaphoreTake(s_ws_lock, portMAX_DELAY);
@@ -581,7 +585,7 @@ static void handle(const cmd_t *c)
 {
     switch ((cmd_type_t)c->type) {
     case CMD_OPEN:
-        s_want_open = true; s_failures = 0;
+        s_want_open = true; s_failures = 0; s_resume = true;
         portENTER_CRITICAL(&s_mux); s_status.open = true; s_status.revision++; portEXIT_CRITICAL(&s_mux);
         set_radio_awake(true);
         audio_on(true);
@@ -639,7 +643,8 @@ static void handle(const cmd_t *c)
         set_link(TIA_LINK_READY);
         ESP_LOGI(TAG, "signed in as %s", s_device);
         send_language();
-        if (!s_paused) start_conversation();
+        if (!s_paused && s_resume) start_conversation();
+        s_resume = false;
         break;
     case CMD_LANG:
         /* The relay ends the conversation on a new language; start a fresh one in it. */

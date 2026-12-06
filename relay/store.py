@@ -2,7 +2,8 @@
 
 Badges register themselves once. Their secret is never stored: it is HMAC(TIA_MASTER_KEY, "<id>:<gen>"). A badge
 that is already registered cannot register again, since that would hand its identity to whoever asks, until an
-operator resets it with relay/admin.py; a reset also revokes its old secret. A blocked badge is refused.
+operator resets it with relay/admin.py; a reset also revokes its old secret. A blocked badge is refused. An unlimited
+badge (the operator's own) skips the daily limits; its time still counts toward the service total.
 
 Each conversation reserves its time budget when it starts, in one transaction that also ends the badge's previous
 conversation, so the daily limits hold when many badges start at once and a badge never has two conversations.
@@ -18,6 +19,7 @@ SCHEMA = [
        created timestamptz not null default now(), registered timestamptz not null default now(),
        last_seen timestamptz not null default now())""",
     "alter table devices add column if not exists reset boolean not null default false",
+    "alter table devices add column if not exists unlimited boolean not null default false",
     """create table if not exists conversations (id bigserial primary key, device text not null, lang text,
        started timestamptz not null default now(), beat timestamptz not null default now(), ended timestamptz)""",
     "alter table conversations add column if not exists budget int not null default 0",
@@ -97,6 +99,9 @@ class Store:
     def block(self, id, blocked=True):
         return bool(self.q("update devices set blocked = %s where id = %s returning id", (blocked, id)))
 
+    def set_unlimited(self, id, unlimited=True):
+        return bool(self.q("update devices set unlimited = %s where id = %s returning id", (unlimited, id)))
+
     # conversations
     def start(self, device, lang, device_day, service_day, longest, shortest):
         """End this badge's open conversation and reserve time for a new one, within today's limits.
@@ -106,6 +111,10 @@ class Store:
             db.execute("select pg_advisory_xact_lock(hashtext('ask-tia usage'))")
             db.execute(f"update conversations set ended = beat where ended is null and beat < now() - {STALE}")
             db.execute("update conversations set ended = now() where device = %s and ended is null", (device,))
+            if db.execute("select unlimited from devices where id = %s", (device,)).fetchone()[0]:
+                row = db.execute("insert into conversations (device, lang, budget) values (%s, %s, %s) returning id",
+                                 (device, lang, longest)).fetchone()
+                return row[0], longest, None
             mine = float(db.execute(f"select {USED} from conversations where device = %s and {TODAY}", (device,)).fetchone()[0])
             total = float(db.execute(f"select {USED} from conversations where {TODAY}").fetchone()[0])
             left = {"device_day": device_day - mine, "service_day": service_day - total}
