@@ -1,6 +1,6 @@
 # Ask Tia
 
-A badge app: talk to Tia, TiDB's mascot, and she answers TiDB questions in your language, in her own voice.
+A badge app: talk to Tia, TiDB's mascot, and she answers TiDB questions in English (or Chinese when you ask in Chinese), in her own voice.
 
 - `PROFILE.md` — Tia's character (the source for prompts and voice). `DESIGN.md` — the design.
 - `kb/` — the knowledge base: `chunk.py` picks and cuts the pingcap/docs checkout, `build.py` writes one file per doc to the
