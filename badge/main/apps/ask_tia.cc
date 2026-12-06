@@ -241,7 +241,8 @@ extern "C" void ask_tia_poll() {
     tianyi_captions_snapshot(sugarat_audio_stream_queued(),esp_timer_get_time(),subtitle,sizeof subtitle,&assistant);
     v.subtitle=subtitle;v.assistant=assistant;
     // Offer the suggested questions when nobody is talking: hidden while the visitor speaks or after a tap,
-    // until a new set arrives (or 20 s pass, if follow-ups never come).
+    // until a new set arrives. The relay writes follow-ups while Tia speaks; if none come, the old set returns once
+    // she has been quiet for 6 s.
     uint32_t rev=0;
     const int count=tia_link_suggestions(suggestions,&rev);
     if(rev!=suggestion_rev){suggestion_rev=rev;suggestion_count=count;for(int i=0;i<count;++i)fit_label(labels[i],suggestions[i]);}
@@ -251,7 +252,7 @@ extern "C" void ask_tia_poll() {
     const bool quiet=net.phase==SW_CONNECTED&&!paused&&link.link==TIA_LINK_READY&&
         (link.state==TIA_IDLE||link.state==TIA_LISTENING)&&!audio.out_active&&sugarat_audio_stream_queued()==0;
     if(!quiet)quiet_since=0;else if(!quiet_since)quiet_since=now;
-    const bool hidden=hidden_rev==suggestion_rev&&now-hidden_ms<20000;
+    const bool hidden=hidden_rev==suggestion_rev&&(!quiet_since||now-std::max(quiet_since,hidden_ms)<6000);
     const int show=quiet&&now-quiet_since>=1200&&!hidden?suggestion_count:0;
     for(int i=0;i<show;++i)v.suggestions[i]=labels[i];
     v.suggestion_count=show;

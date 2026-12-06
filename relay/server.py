@@ -119,9 +119,7 @@ class Conversation:
         if s == "thinking" and self.you.held:
             text = self.you("", True); self.heard += text; self.utterance += text; await self.send_badge({"t": "you", "text": text})
         await self.send_badge({"t": "state", "s": s})
-        if s == "speaking" and self.followup: self.followup.cancel(); self.followup = None
-        if prev == "speaking" and s == "listening" and len(self.reply) > 20 and self.utterance:
-            self.followup = asyncio.create_task(self.suggest_followups())
+        if prev == "speaking" and s == "listening" and len(self.reply) > 20: self.start_followups()
 
     async def open(self):
         self.ws = await self.http.ws_connect(LIVE_URL, max_msg_size=0, headers={"Authorization": "Bearer " + os.environ["OPENAI_API_KEY"]})
@@ -183,8 +181,18 @@ class Conversation:
             d = await r.json()
         return " ".join(c["text"] for o in d.get("output", []) if o.get("type") == "message" for c in o["content"]).strip()
 
+    def start_followups(self):
+        """Follow-up questions for this answer, written while Tia is still speaking so the badge has them the moment
+        she stops (once per question)."""
+        if self.followup or not self.utterance.strip(): return
+        self.followup = asyncio.create_task(self.suggest_followups())
+
+    def new_question(self, text=""):
+        """The visitor asks something new: forget the last exchange and its pending follow-ups."""
+        self.utterance, self.tia_spoke, self.reply = text, False, ""
+        if self.followup: self.followup.cancel(); self.followup = None
+
     async def suggest_followups(self):
-        await asyncio.sleep(1.2)   # she may only be pausing between sentences
         try:
             lang = prompts.LANGS.get(self.lang) or language_of(self.utterance)
             out = await self.quick(prompts.FOLLOWUPS + f"\nWrite the questions in {lang}.",
@@ -221,7 +229,7 @@ class Conversation:
     async def ask(self, text):
         """A question tapped on the badge: look it up first (GPT-Live doesn't delegate a question handed to it as
         text) and have Tia answer it aloud from the passages."""
-        self.utterance, self.tia_spoke, self.reply, self.last_activity = text, False, "", time.time()
+        self.new_question(text); self.last_activity = time.time()
         await self.send_badge({"t": "you", "text": text}); await self.set_state("thinking")
         content = await self.lookup(text, "tap")
         await self.ws.send_str(json.dumps({"type": "session.thinking.append", "delegation_id": None,
@@ -254,12 +262,13 @@ class Conversation:
                     if self.state == "speaking" and out and not self.badge.closed: await self.badge.send_bytes(out)
                 elif ty == "session.output_transcript.delta":
                     self.tia_spoke = True; self.reply += d["delta"]
+                    if len(self.reply) >= 60: self.start_followups()   # past her "let me check" opener
                     text = self.captions(d["delta"])
                     if text: await self.send_badge({"t": "tia", "text": text})
                 elif ty == "session.input_transcript.delta":
                     # GPT-Live writes what it hears with Tia's respellings too ("Tie-D-B Cloud"): fix it like hers.
                     text = self.you(d["delta"]); self.last_activity = time.time()
-                    if self.tia_spoke: self.utterance, self.tia_spoke, self.reply = "", False, ""
+                    if self.tia_spoke: self.new_question()
                     self.heard += text; self.utterance += text
                     if text: await self.send_badge({"t": "you", "text": text})
                 elif ty == "session.delegation.created":
