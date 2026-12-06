@@ -131,22 +131,31 @@ class Conversation:
         return self.ws is not None and not self.ws.closed
 
     async def heartbeat(self):
-        """Keep the usage row current; at the per-conversation or daily limit, end the conversation once Tia is quiet."""
+        """Keep the usage row current; at the per-conversation or daily limit, end the conversation once Tia is quiet.
+        Fails closed: if usage cannot be recorded twice in a row (about 30 s), the conversation ends."""
+        failures = 0
         while self.open_:
             await asyncio.sleep(15)
             if not self.open_: break
+            why, unmetered = None, False
             try:
                 if not await db(store().beat, self.row):
                     log.info("%s: conversation taken over by a newer one", self.device); self.row = None
                     await self.close(); break
                 mine, total = await db(store().usage, self.device)
                 why = "device_day" if mine >= DEVICE_DAY_S else "service_day" if total >= SERVICE_DAY_S else None
-                if (why or time.time() - self.started > CONVERSATION_S) and self.state != "speaking":   # let her finish
-                    log.info("%s: conversation ended by limit %s", self.device, why or "conversation")
-                    if why: await self.send_badge({"t": "limit", "why": why})
-                    await self.close(); break
+                failures = 0
             except Exception:
-                log.warning("usage update failed", exc_info=True)
+                failures += 1; unmetered = failures >= 2
+                log.warning("usage update failed (%d in a row)", failures, exc_info=True)
+            if unmetered:
+                log.warning("%s: conversation ended: usage cannot be recorded", self.device)
+                await self.send_badge({"t": "error", "text": "voice service unavailable"})
+                await self.close(); break
+            if (why or time.time() - self.started > CONVERSATION_S) and self.state != "speaking":   # let her finish
+                log.info("%s: conversation ended by limit %s", self.device, why or "conversation")
+                if why: await self.send_badge({"t": "limit", "why": why})
+                await self.close(); break
 
     async def audio_in(self, pcm):
         if self.open_: await self.ws.send_str(json.dumps({"type": "session.input_audio.append", "audio": base64.b64encode(pcm).decode()}))
@@ -303,7 +312,10 @@ async def badge(request):
 
     async def begin():
         """A new conversation, if this badge and the service are within today's limits."""
-        mine, total = await db(store().usage, device)
+        try: mine, total = await db(store().usage, device)
+        except Exception:   # no metering, no conversation
+            log.exception("usage check failed")
+            await ws.send_str(json.dumps({"t": "error", "text": "voice service unavailable"})); return None
         why = "device_day" if mine >= DEVICE_DAY_S else "service_day" if total >= SERVICE_DAY_S else None
         if why:
             log.info("%s: no conversation (%s)", device, why)

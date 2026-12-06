@@ -88,14 +88,18 @@ def main():
             if desc[0x10:0x30].split(b"\0")[0] == APP_ID:
                 mine = p
     if mine is None:
-        mine = next(p for p in slots if not p["size"])
+        mine = next((p for p in slots if not p["size"]), None)
+        assert mine is not None, "no free launcher slot; remove an app with the launcher first"
         start = max(p["off"] + p["size"] for p in slots if p["size"])
         limit = min(p["off"] for p in parts if p["off"] >= start and (p["size"] or p not in slots))
         assert start % 0x10000 == 0 and start + SLOT_BYTES <= limit, f"no room: {start:#x}+{SLOT_BYTES:#x} > {limit:#x}"
         mine["off"], mine["size"] = start, SLOT_BYTES
         print(f"new slot {mine['label']} at {start:#x}, {SLOT_BYTES:#x} bytes")
     else:
-        print(f"updating {mine['label']} at {mine['off']:#x}")
+        print(f"updating {mine['label']} at {mine['off']:#x}, {mine['size']:#x} bytes")
+    # The cover sits at the end of the slot that is on the device, which may be smaller than SLOT_BYTES.
+    assert mine["size"] >= COVER_BYTES and len(image) <= mine["size"] - COVER_BYTES, \
+        f"image ({len(image):#x} bytes) does not fit {mine['label']} ({mine['size']:#x} bytes with a {COVER_BYTES:#x} cover)"
     table = pack(parts, sector)
     cover_at = mine["off"] + mine["size"] - COVER_BYTES
     if a.dry_run:
