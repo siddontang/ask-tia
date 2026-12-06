@@ -40,6 +40,7 @@ UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 MAC = re.compile(r"^[0-9A-F]{2}(:[0-9A-F]{2}){5}$")
 
 _searcher = _store = None
+OPEN = {}   # badge id -> its open Conversation on this relay
 def searcher():
     global _searcher
     if _searcher is None: _searcher = Searcher(os.environ["TIA_DATABASE_URL"])
@@ -128,22 +129,35 @@ class Conversation:
             "audio": {"format": {"type": "audio/pcm", "rate": 16000}, "output": {"voice": {"id": os.environ["TIA_VOICE_ID"]}}},
             "delegation": {"type": "client"}}}))
         self.task = asyncio.create_task(self.pump())
-        asyncio.create_task(self.heartbeat())
+        asyncio.create_task(self.heartbeat()); asyncio.create_task(self.deadline())
+        old = OPEN.get(self.device); OPEN[self.device] = self
+        if old and old is not self: await old.close()   # the badge's previous conversation on this relay ends now
         await self.set_state("listening")
 
     @property
     def open_(self):
         return self.ws is not None and not self.ws.closed
 
+    async def deadline(self):
+        """End the conversation when its reserved time is up: once Tia is quiet, at most GRACE_S later. Runs on its own
+        clock, so a slow or stuck database cannot stretch it."""
+        loop = asyncio.get_running_loop(); end = loop.time() + self.budget
+        while self.open_ and loop.time() < end + GRACE_S and (loop.time() < end or self.state == "speaking"):
+            await asyncio.sleep(min(1, max(end - loop.time(), 0.05)))
+        if self.open_:
+            log.info("%s: conversation ended by limit %s", self.device, self.cap or "conversation")
+            if self.cap: await self.send_badge({"t": "limit", "why": self.cap})
+            await self.close()
+
     async def heartbeat(self):
-        """Keep the conversation row current and end the conversation when its reserved time is up (once Tia is quiet,
-        at most GRACE_S later). Fails closed: if the row cannot be updated twice in a row (about 30 s), it ends."""
+        """Keep the conversation row current (its usage) and notice a takeover by another relay. Fails closed: if the
+        row cannot be updated twice in a row (about 30 s; a call that hangs 10 s counts as failed), it ends."""
         failures = 0
         while self.open_:
             await asyncio.sleep(15)
             if not self.open_: break
             try:
-                if not await db(store().beat, self.row):
+                if not await asyncio.wait_for(db(store().beat, self.row), 10):
                     log.info("%s: conversation taken over by a newer one", self.device); self.row = None
                     await self.close(); break
                 failures = 0
@@ -154,11 +168,6 @@ class Conversation:
                     log.warning("%s: conversation ended: usage cannot be recorded", self.device)
                     await self.send_badge({"t": "error", "text": "voice service unavailable"})
                     await self.close(); break
-            over = time.time() - self.started - self.budget
-            if over >= GRACE_S or (over >= 0 and self.state != "speaking"):
-                log.info("%s: conversation ended by limit %s", self.device, self.cap or "conversation")
-                if self.cap: await self.send_badge({"t": "limit", "why": self.cap})
-                await self.close(); break
 
     async def audio_in(self, pcm):
         if self.open_: await self.ws.send_str(json.dumps({"type": "session.input_audio.append", "audio": base64.b64encode(pcm).decode()}))
@@ -262,6 +271,7 @@ class Conversation:
             await self.close()
 
     async def close(self):
+        if OPEN.get(self.device) is self: del OPEN[self.device]
         if self.followup: self.followup.cancel(); self.followup = None
         if self.open_:
             try: await self.ws.send_str(json.dumps({"type": "session.close"}))
