@@ -19,3 +19,21 @@ All settings and secrets live in `~/.tia/.env` (never in this repo).
     .venv/bin/python kb/eval.py
     .venv/bin/python relay/badge_sim.py wss://ask-tia-relay.vercel.app/badge relay/q4_16k.pcm out.wav
     VERCEL_TOKEN=... VERCEL_TEAM_ID=... python3 relay/deploy.py                                          # deploy the relay
+
+## Badge app (`badge/`)
+
+Firmware for the Sugarat (SDGOODS) ESP32-S3 round badge, built on the SDGOODS app template (Apache-2.0, see
+`badge/LICENSING.md`; SDGOODS names are trademarks, see `badge/TRADEMARK.md`). `components/tia_link/` talks to the relay;
+`main/apps/` is the screen (Tia, captions, tappable questions). Launcher app id `tidb.tia`, installed as the launcher's
+second app after TiDB Companion.
+
+    badge/tools/build.sh                                            # -> badge/build/ask_tia.bin (reads ~/.tia/.env)
+    esptool read_flash 0x0 0x2000000 backup.bin                     # full backup first
+    python3 badge/tools/install_slot.py --port /dev/cu.usbmodem101  # write into launcher slot app_01 (re-run to update)
+    python3 badge/tools/serial_log.py                               # device log; badge/tools/drive.py = taps + screenshots
+
+`build.sh` compiles the badge's device id and secret (`TIA_DEVICE_ID`, `TIA_DEVICE_SECRET`) into the image, so never share
+`badge/build/`. The relay knows each badge by `TIA_DEVICES`; change a badge's secret there to lock out a lost badge.
+
+Relay settings: `TIA_PITCH_ST` (semitones, default 0), `TIA_START_LANG` (starter questions, `en`), `TIA_IDLE_S` (60).
+Tia answers in English unless asked in Chinese.
