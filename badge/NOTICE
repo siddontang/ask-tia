@@ -28,7 +28,7 @@ Apache-2.0 发布**：可自由商用、可闭源分发，要求保留版权声�
 
   ----------------------------------------------------------------
   例外（许可由上游决定，我们无权更改，沿用原许可）：
-    main/patches/                    MIT（LVGL 衍生）
+    components/lvgl/                 MIT（LVGL 8.3.11，随本仓库分发，GIF 解码器有修改）
     components/sdgoods_board/fonts/  SIL OFL 1.1（Noto Sans SC / 思源黑体
                                      Source Han Sans 子集字体衍生，全文见该目录 OFL.txt）
 
@@ -41,9 +41,8 @@ LVGL 8.3.11
   Copyright (c) 2021 LVGL Kft
   Licensed under the MIT License.
 
-  说明：通过 ESP-IDF 组件管理器下载，**未随本仓库分发**。
-        本仓库 main/patches/ 存放对其内置 GIF 解码器（gifdec）的修改
-        ——让 GIF canvas 分配到 PSRAM。该修改是对 LVGL 源代码的衍生，
+  说明：（Sugarat 修改）本仓库在 components/lvgl/ 随附 LVGL 8.3.11 核心源码，
+        其内置 GIF 解码器（gifdec）已修改为把 GIF canvas 分配到 PSRAM。该修改是对 LVGL 源代码的衍生，
         因此**沿用 LVGL 原许可 MIT**，不受本仓库 Apache-2.0 许可约束。
 
 Noto Sans SC
