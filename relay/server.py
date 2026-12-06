@@ -8,6 +8,8 @@ Badge protocol (one WebSocket, GET /badge):
   badge -> relay  binary: PCM16 LE mono 16 kHz from the microphone (any frame size, even bytes)
   relay -> badge  binary: PCM16 LE mono 16 kHz, Tia's voice
   badge -> relay  {"t":"ask","text":"..."}  a question tapped on the screen (starts a conversation if needed)
+  badge -> relay  {"t":"lang","v":"auto|en|zh|ja"}  the language picked on the badge (default auto); ends the
+                  current conversation and resends the starter questions in that language
   relay -> badge  {"t":"suggest","items":["...","...","..."]}  questions to offer for one tap
   relay -> badge  {"t":"state","s":"listening|thinking|speaking|idle"}
                   {"t":"you","text":"..."} {"t":"tia","text":"..."}  caption fragments
@@ -26,7 +28,11 @@ IDLE_S = float(os.environ.get("TIA_IDLE_S", "60"))
 # "client": the relay answers GPT-Live's delegations itself (search the user's words, hand back the passages);
 # "responses": a backend model rewrites the query, calls search_tidb_kb and summarises (slower, ~1.5 s more).
 DELEGATION = os.environ.get("TIA_DELEGATION", "client")
-FIXES = (("Tie-Dee-Bee", "TiDB"), ("Tie-dee-bee", "TiDB"), ("Tie - Dee - Bee", "TiDB"), ("Tie-K-V", "TiKV"), ("Tie-flash", "TiFlash"))
+# Respellings Tia may write in her transcript, turned back into the names for the captions.
+FIXES = [(re.compile(r"(?<![A-Za-z])Tie[- ]?(?:D|Dee)[- ]?(?:B|Bee)(?![a-z])", re.I), "TiDB"), (re.compile(r"(?<![A-Za-z])Tie[- ]?K[- ]?V(?![a-z])", re.I), "TiKV"),
+         (re.compile(r"(?<![A-Za-z])Tie[- ]?flash", re.I), "TiFlash")]
+# A caption fragment that ends like the start of a respelling is held back until the next fragment.
+PARTIAL = re.compile(r"(?<![A-Za-z])(?:T|Ti|Tie(?:[- ]?(?:D(?:ee?)?|K)?[- ]?(?:B(?:ee?)?)?)?|Tie[- ]?f(?:l(?:a(?:sh?)?)?)?)$", re.I)
 _searcher = None
 
 def searcher():
@@ -52,13 +58,30 @@ def excerpt(text, query, limit):
     return " ".join(sents[i] for i in sorted(keep))[:limit]
 
 def caption(s):
-    for a, b in FIXES: s = s.replace(a, b)
+    for a, b in FIXES: s = a.sub(b, s)
     return s
+
+class Captions:
+    """Tia's caption fragments with the respellings fixed, even when one is split across fragments."""
+    def __init__(self): self.held = ""
+    def __call__(self, delta, final=False):
+        text = caption(self.held + delta); self.held = ""
+        m = None if final else PARTIAL.search(text)
+        if m: text, self.held = text[:m.start()], text[m.start():]
+        return text
+
+def respell(text):
+    """What Tia reads: the product names spelled the way she should say them (see prompts.SAY_TIDB)."""
+    return re.sub(r"(?<![A-Za-z])TiDB", prompts.SAY_TIDB, text)
+
+def language_of(text):
+    return "English" if text.isascii() else "the same language as the visitor's question"
 
 class Conversation:
     """One GPT-Live session for one badge conversation."""
-    def __init__(self, badge, http):
-        self.badge, self.http, self.ws, self.task = badge, http, None, None
+    def __init__(self, badge, http, lang="auto"):
+        self.badge, self.http, self.ws, self.task, self.lang = badge, http, None, None, lang
+        self.captions = Captions()
         self.heard, self.last_activity, self.state, self.speaking_until = "", time.time(), None, 0
         self.turn = {}
         self.utterance, self.tia_spoke = "", True   # the user's words since Tia last spoke
@@ -76,7 +99,9 @@ class Conversation:
 
     async def set_state(self, s):
         if s != self.state:
-            prev, self.state = self.state, s; await self.send_badge({"t": "state", "s": s})
+            prev, self.state = self.state, s
+            if prev == "speaking" and self.captions.held: await self.send_badge({"t": "tia", "text": self.captions("", True)})
+            await self.send_badge({"t": "state", "s": s})
             self.mark(s if s != "speaking" or "speaking" not in self.turn else "speaking_again")
             if s == "speaking" and self.followup: self.followup.cancel(); self.followup = None
             if prev == "speaking" and s == "listening" and len(self.reply) > 20 and self.utterance:
@@ -89,7 +114,7 @@ class Conversation:
         self.ws = await self.http.ws_connect(LIVE_URL, max_msg_size=0,
                                              headers={"Authorization": "Bearer " + os.environ["OPENAI_API_KEY"]})
         await self.ws.send_str(json.dumps({"type": "session.start", "session": {
-            "model": os.environ.get("OPENAI_LIVE_MODEL", "gpt-live-1.1"), "instructions": prompts.LIVE,
+            "model": os.environ.get("OPENAI_LIVE_MODEL", "gpt-live-1.1"), "instructions": prompts.live(self.lang),
             "audio": {"format": {"type": "audio/pcm", "rate": 16000}, "output": {"voice": {"id": os.environ["TIA_VOICE_ID"]}}},
             "delegation": {"type": "client"} if DELEGATION == "client" else {"type": "responses", "responses": {
                 "model": os.environ.get("TIA_BACKEND_MODEL", "gpt-6-luna"), "instructions": prompts.BACKEND,
@@ -133,7 +158,7 @@ class Conversation:
     async def suggest_followups(self):
         await asyncio.sleep(1.2)   # she may only be pausing between sentences
         try:
-            lang = "English" if self.utterance.isascii() else "the same language as the visitor's question"
+            lang = prompts.LANGS.get(self.lang) or language_of(self.utterance)
             out = await self.quick(prompts.FOLLOWUPS + f"\nWrite the questions in {lang}.",
                                    f"Visitor: {self.utterance.strip()}\nTia: {self.reply.strip()}", 120)
             cands = [str(x).strip() for x in json.loads(out[out.find("["):out.rfind("]") + 1]) if str(x).strip()]
@@ -152,7 +177,8 @@ class Conversation:
         self.turn = {"heard": time.time()}
         await self.send_badge({"t": "you", "text": text})
         await self.ws.send_str(json.dumps({"type": "session.thinking.append", "delegation_id": None,
-            "content": f'The visitor tapped this question on the badge screen: "{text}". Answer it aloud now, in its language.'},
+            "content": f'The visitor tapped this question on the badge screen: "{respell(text)}". Answer it aloud now, in '
+                       f'{prompts.LANGS.get(self.lang) or language_of(text)}.'},
             ensure_ascii=False))
 
     async def answer(self, delegation_id):
@@ -166,7 +192,7 @@ class Conversation:
                 except Exception: log.warning("query rewrite failed", exc_info=True)
             rows = await asyncio.get_running_loop().run_in_executor(None, searcher().search, q, original, 3)
             parts = [f"[{t} — {sec}] {excerpt(b, q, 620)}" for t, sec, u, b in rows]
-            content = ("From the TiDB docs: " + " ".join(parts)) if parts else "The knowledge base has nothing on this."
+            content = respell(("From the TiDB docs: " + " ".join(parts)) if parts else "The knowledge base has nothing on this.")
             log.info("search %r -> %s", q[:80], [r[0] for r in rows])
         except Exception:
             log.exception("search failed"); content = "The knowledge base is unavailable right now."
@@ -192,7 +218,8 @@ class Conversation:
                     if self.state == "speaking" and out and not self.badge.closed: await self.badge.send_bytes(out)
                 elif ty == "session.output_transcript.delta":
                     self.tia_spoke = True; self.reply += d["delta"]
-                    await self.send_badge({"t": "tia", "text": caption(d["delta"])})
+                    text = self.captions(d["delta"])
+                    if text: await self.send_badge({"t": "tia", "text": text})
                 elif ty == "session.input_transcript.delta":
                     self.heard += d["delta"]; self.last_activity = time.time()
                     if self.tia_spoke: self.utterance, self.tia_spoke, self.reply = "", False, ""
@@ -238,8 +265,11 @@ async def badge(request):
         log.warning("denied %s from %s", a.get("device"), request.remote)
         await ws.send_str(json.dumps({"t": "denied"})); await ws.close(); return ws
     log.info("badge %s online", a["device"]); await ws.send_str(json.dumps({"t": "ready"}))
-    conv = None
-    await ws.send_str(json.dumps({"t": "suggest", "items": prompts.STARTERS.get(os.environ.get("TIA_START_LANG", "en"), prompts.STARTERS["en"])}, ensure_ascii=False))
+    conv, lang = None, "auto"
+    async def starters():
+        items = prompts.STARTERS.get(lang if lang in prompts.LANGS else os.environ.get("TIA_START_LANG", "en"), prompts.STARTERS["en"])
+        await ws.send_str(json.dumps({"t": "suggest", "items": items}, ensure_ascii=False))
+    await starters()
     async with ClientSession() as http:
         async for m in ws:
             if m.type == WSMsgType.BINARY:
@@ -248,7 +278,7 @@ async def badge(request):
                 msg = json.loads(m.data); t = msg.get("t")
                 if t == "ask" and str(msg.get("text", "")).strip():
                     if not conv or not conv.ws or conv.ws.closed:
-                        conv = Conversation(ws, http)
+                        conv = Conversation(ws, http, lang)
                         try: await conv.open()
                         except Exception:
                             log.exception("open failed"); conv = None
@@ -256,12 +286,18 @@ async def badge(request):
                     await conv.ask(str(msg["text"]).strip()[:200])
                 elif t == "start":
                     if conv: await conv.close()
-                    conv = Conversation(ws, http)
+                    conv = Conversation(ws, http, lang)
                     try: await conv.open()
                     except Exception as e:
                         log.exception("open failed"); await ws.send_str(json.dumps({"t": "error", "text": "voice service unavailable"}))
                 elif t == "stop" and conv:
                     await conv.close(); conv = None
+                elif t == "lang":
+                    v = msg.get("v") if msg.get("v") in prompts.LANGS else "auto"
+                    if v != lang:
+                        lang = v; log.info("badge %s language %s", a["device"], lang)
+                        if conv: await conv.close(); conv = None
+                        await starters()
             else: break
         if conv: await conv.close()
     log.info("badge %s offline", a["device"])
