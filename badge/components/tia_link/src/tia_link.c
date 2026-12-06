@@ -184,8 +184,14 @@ static void ws_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     switch (id) {
     case WEBSOCKET_EVENT_CONNECTED: post(CMD_WS_CONNECTED, 0, epoch); break;
     case WEBSOCKET_EVENT_DATA: on_data((const esp_websocket_event_data_t *)data, epoch); break;
-    case WEBSOCKET_EVENT_DISCONNECTED: case WEBSOCKET_EVENT_CLOSED: case WEBSOCKET_EVENT_ERROR:
-        post(CMD_WS_LOST, 0, epoch); break;
+    case WEBSOCKET_EVENT_DISCONNECTED: case WEBSOCKET_EVENT_CLOSED: case WEBSOCKET_EVENT_ERROR: {
+        const esp_websocket_event_data_t *d = (const esp_websocket_event_data_t *)data;
+        ESP_LOGW(TAG, "websocket event %d: error type %d, tls 0x%x, sock errno %d", (int)id,
+                 d ? (int)d->error_handle.error_type : -1, d ? (unsigned)d->error_handle.esp_tls_last_esp_err : 0,
+                 d ? d->error_handle.esp_transport_sock_errno : 0);
+        post(CMD_WS_LOST, 0, epoch);
+        break;
+    }
     default: break;
     }
 }
