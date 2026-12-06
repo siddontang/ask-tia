@@ -13,8 +13,8 @@ What changed from the foundation:
   decoder keeps the PSRAM patch, although GIF is off in this build.
 - components/espressif__esp_websocket_client (1.8.0) and components/tcp_transport (IDF 5.5.4 sources with a local
   WebSocket sender) carry voice-latency changes: TCP_NODELAY and one TLS write per frame.
-- sdkconfig.defaults: Wi-Fi RX/TX buffers lowered to keep internal DMA memory for the display, PSRAM allocation for
-  Wi-Fi/lwIP/mbedTLS, and a single WebSocket client lock (a separate TX lock crashed when a send raced the close).
+- sdkconfig.defaults: Wi-Fi, lwIP and mbedTLS buffers allocated from PSRAM (internal DMA memory stays free for the
+  display), and a single WebSocket client lock (a separate TX lock crashed when a send raced the close).
 - Platform fixes: failed FAT mounts and NVS initialization do not erase user data; the panel color-done callback requests
   the context switch that esp_lcd drops; internal-RAM panel writes skip the heap statistics walk;
   sdgoods_lvgl_fast_loop() keeps the 2 ms loop for continuously animating apps.
