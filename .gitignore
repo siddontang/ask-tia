@@ -1,0 +1,8 @@
+.venv/
+pingcap-docs/
+__pycache__/
+*.wav
+*.pcm
+*.mp3
+kb/chunks.jsonl
+kb/build.log
