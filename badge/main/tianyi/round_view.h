@@ -1,9 +1,9 @@
 #pragma once
-#include "passport_avatar.h"
+#include <cstdint>
 #include "raster_font.h"
 #include "stripe_canvas.h"
 namespace tianyi {
-using State = passport_wifi::avatar::State;
+enum class State : uint8_t { Idle, Listening, Speaking, Waiting };
 constexpr int kArtSize=200, kArtX=80, kArtY=40;
 constexpr raster::Rect kEyePatch{48,80,100,34}, kLipPatch{86,113,32,20};   /* tools/pack_tia.py */
 constexpr size_t kArtBytes=200*200*2+2*kEyePatch.w*kEyePatch.h*2+3*kLipPatch.w*kLipPatch.h*2;

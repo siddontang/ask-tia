@@ -20,7 +20,7 @@
 | `components/sdgoods_board/`（平台层） | Apache-2.0 | ✅ 免费，无需授权 |
 | `main/`（应用层） | Apache-2.0 | ✅ 免费，无需授权 |
 | `tools/`（脚本） | Apache-2.0 | ✅ 免费，无需授权 |
-| `main/patches/` | MIT | ✅ 免费（LVGL 原许可） |
+| `components/lvgl/` | MIT | ✅ 免费（LVGL 原许可） |
 | `components/sdgoods_board/fonts/` | SIL OFL 1.1 | ✅ 免费（字体原许可） |
 
 再分发时请遵守 Apache-2.0 第 4 条：带上 `LICENSE` 与 `NOTICE`，并保留文件头里的版权与许可声明。

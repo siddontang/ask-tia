@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Build the Ask Tia badge app: tools/build.sh  ->  build/ask_tia.bin
+# Build the Ask Tia badge app: tools/build.sh  ->  build/ask_tia.bin and build/launcher-cover.bin
 # Loads the relay address and this badge's identity from ~/.tia/.env (never committed).
 set -eo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 set -a; source "${TIA_ENV:-$HOME/.tia/.env}"; set +a
+cover_python="$(command -v python3)"   # needs Pillow; ESP-IDF's own Python (on PATH below) does not have it
 tool_root="${SUGARAT_TOOL_ROOT:-$HOME/.cache/ai-passport-tools}"
 export IDF_TOOLS_PATH="$tool_root/espressif"
 export IDF_PYTHON_ENV_PATH="$IDF_TOOLS_PATH/python_env/idf5.5_py3.13_env"
@@ -26,3 +27,4 @@ assert b[0x130:0x150].split(b'\0')[0] == b'tidb.tia', 'launcher app identity cha
 assert b[0x1d0:0x1d8] == b'AGLCAP01', 'launcher capability descriptor missing'
 print(f'build/ask_tia.bin: {len(b)} bytes; SHA-256 {hashlib.sha256(b).hexdigest()}')
 PY
+"$cover_python" assets/cover.py build/launcher-cover.bin >/dev/null

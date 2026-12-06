@@ -1,13 +1,28 @@
-# Sugarat SDGOODS firmware foundation
+# Sugarat changes to the SDGOODS firmware foundation
 
-This source template targets the documented ESP32-S3 round badge: 32MB Flash, 8MB Octal PSRAM, ST77916 360x360 display and CST816 touch. It derives from the supplied HelloApp baseline and retains upstream licensing. Sources: https://github.com/SDGOODS/SDGOODS-ESP32S3 and https://github.com/lvgl/lvgl/tree/v8.3.11.
+This firmware is built on the SDGOODS ESP32-S3 round-badge foundation (https://github.com/SDGOODS/SDGOODS-ESP32S3,
+Apache-2.0; see LICENSING.md, NOTICE and TRADEMARK.md) for the 32 MB flash, 8 MB octal PSRAM, ST77916 360x360 display
+and CST816 touch badge. Files carrying a "Modified by Sugarat" notice were changed; everything under main/ except the
+platform registration glue, and components/tia_link, is Ask Tia's own code.
 
-Use ESP-IDF 5.5.4 and the Sugarat-managed Python/toolchain environment. LVGL 8.3.11 core sources are pinned locally under components/lvgl; no component-registry download is needed. LVGL examples, demos, tests and documentation are excluded. The minimal application has ASCII fonts and no Wi-Fi/BLE integration. Add and validate requested networking or Chinese font support explicitly.
+What changed from the foundation:
+- The application is Ask Tia (main/apps/ask_tia.cc): one screen, opened at boot and returned to after Exit; it runs as a
+  Sugarat launcher app (main/tianyi/launcher_descriptor.c, app id tidb.tia).
+- ESP-IDF is pinned to 5.5.4. LVGL 8.3.11 core sources are vendored in components/lvgl (no registry download), trimmed to
+  what this build uses: only the Montserrat 8 and 14 fonts, no sample TTFs, demos, examples, tests or docs. Its GIF
+  decoder keeps the PSRAM patch, although GIF is off in this build.
+- components/espressif__esp_websocket_client (1.8.0) and components/tcp_transport (IDF 5.5.4 sources with a local
+  WebSocket sender) carry voice-latency changes: TCP_NODELAY and one TLS write per frame.
+- sdkconfig.defaults: Wi-Fi, lwIP and mbedTLS buffers allocated from PSRAM (internal DMA memory stays free for the
+  display), and a single WebSocket client lock (a separate TX lock crashed when a send raced the close).
+- Platform fixes: failed FAT mounts and NVS initialization do not erase user data; the panel color-done callback requests
+  the context switch that esp_lcd drops; internal-RAM panel writes skip the heap statistics walk;
+  sdgoods_lvgl_fast_loop() keeps the 2 ms loop for continuously animating apps.
+- Removed from the foundation: the app template, the persistence example and its components that this app does not use
+  (game, pixel-art and Wi-Fi setup UI libraries).
 
-Develop the requested application in main/apps/ui_helloapp.c. Keep apps_registry.c and main/CMakeLists.txt in sync when adding sources. Board pins and drivers belong to components/sdgoods_board; use its public headers. Keep UI in the circular screen's 240x240 safe rectangle at (60,60). Preserve power-key sleep/wake and GPIO7 power-latch behavior.
+No credentials, personal paths, build outputs or device dumps are distributed: tools/build.sh reads the relay address
+and the badge identity from ~/.tia/.env and writes them only into build/.
 
-Sugarat modifications: project naming is supplied at installation; ESP-IDF is pinned to 5.5.4; LVGL is a local 8.3.11 component with the retained GIF/PSRAM patches; the greeting wraps within the safe width; startup does not run the persistence example; failed FAT mounts and NVS initialization do not erase user data; the panel color-done callback requests the context switch that esp_lcd drops, so synchronous panel writes no longer wait about 1.5 ms for the next interrupt; internal-RAM panel writes skip the heap statistics walk; sdgoods_lvgl_fast_loop() lets a continuously animating application keep the 2 ms loop wakeup without touch. Files bearing the Sugarat modification notice carry these changes. No vendor cloud, marketplace scripts, credentials, personal paths, SDK installation, build outputs or historical device observations are distributed.
-
-The partition table is the reference single-application layout, not a detected device layout or a managed update system. Compare the actual device layout and obtain backup/reset/overwrite acceptance before device writes. Never call launcher host cleanup from application firmware. An unformatted or damaged data partition requires a separately designed explicit recovery flow.
-
-A successful build establishes compilation only. Inspect each connected device and separately verify written bytes, boot, display, touch, power and other requested behavior. The device preview needs a project-owned native adapter; this firmware template does not emulate peripherals.
+A successful build establishes compilation only. Back up a device before writing it (see the repository README) and
+verify boot, display, touch, audio and the relay link on the badge.
