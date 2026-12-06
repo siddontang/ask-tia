@@ -14,7 +14,15 @@ struct View {
     const char* hint="One moment...";
     int volume=100;
     bool assistant=true;
+    // Tappable suggested questions, drawn over Tia's lower half instead of the caption box.
+    const char* suggestions[3]={nullptr,nullptr,nullptr};
+    int suggestion_count=0;
 };
+constexpr int kPillX=56, kPillW=248, kPillH=36, kPillTop=186, kPillStep=42, kPillTextW=222;
+inline int PillAt(int x,int y,int count) {
+    for(int i=0;i<count;++i) if(x>=kPillX&&x<kPillX+kPillW&&y>=kPillTop+i*kPillStep-3&&y<kPillTop+i*kPillStep+kPillH+3) return i;
+    return -1;
+}
 struct Expression {
     uint8_t eyes=0, mouth=0, from_mouth=0, mix=255, energy=0, phase=0;
 };

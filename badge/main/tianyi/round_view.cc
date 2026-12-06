@@ -84,7 +84,8 @@ void Render(uint8_t* pixels,int y,int rows,const raster_font_t& font,const uint8
             if(changed){auto* dst=pixels+((row-y)*360+x+kArtX)*2;dst[0]=value>>8;dst[1]=value;}
         }
     }
-    if(y<258&&y+rows>240){
+    const bool pills=view.suggestion_count>0;
+    if(!pills&&y<258&&y+rows>240){
         const uint32_t color=view.state==State::Waiting?0xDEBD87:view.state==State::Idle?0x5A6E8C:0x85E6C9;
         if(view.state==State::Waiting){
             for(int i=0;i<3;i++){int t=(e.phase+i*8)%32;int size=4+(t<16?t:32-t)/6;c.Box({164+i*14-size/2,249-size/2,size,size},color,size/2);}
@@ -93,6 +94,16 @@ void Render(uint8_t* pixels,int y,int rows,const raster_font_t& font,const uint8
             for(int i=0;i<7;i++){int h=3+e.energy*shape[i]/12;c.Box({157+i*7,249-h/2,4,h},color,2);}
         }
     }
+    if(pills){
+        for(int i=0;i<view.suggestion_count;++i){
+            const int top=kPillTop+i*kPillStep;
+            c.Box({kPillX-2,top-2,kPillW+4,kPillH+4},0x9DD6FF,(kPillH+4)/2);
+            c.Box({kPillX,top,kPillW,kPillH},0x16263F,kPillH/2);
+            const char* q=view.suggestions[i];
+            const int w=raster::TextWidth(font,q,q+std::strlen(q));
+            c.Text(font,kPillX+(kPillW-w)/2,top+7,q,nullptr,0xF6F8FF);
+        }
+    }else{
     c.Box({50,260,260,54},0x1C2E4C,12);
     c.Clip({64,263,232,48});
     if(view.subtitle&&*view.subtitle){
@@ -102,6 +113,7 @@ void Render(uint8_t* pixels,int y,int rows,const raster_font_t& font,const uint8
         c.Text(font,layout.hint_x,277,view.hint,nullptr,0xD6E0F2);
     }
     c.Clip({0,0,360,360});
+    }
     c.Text(font,layout.status_x,320,view.status,nullptr,view.state==State::Waiting?0xDEBD87:0x85E6C9);
 }
 }

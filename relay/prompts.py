@@ -26,5 +26,5 @@ STARTERS = {
 }
 
 FOLLOWUPS = """You suggest what a visitor could ask Tia, TiDB's mascot, next. Given the visitor's last question and Tia's answer, write exactly 3 follow-up questions that go one step deeper into TiDB or TiDB Cloud (how it works, when to use it, trying it), each answerable from the TiDB docs and different from what was already asked.
-Write them in the language of the visitor's question. Keep each very short: at most 12 Chinese/Japanese characters, or at most 7 English words. Phrase them as the visitor would ask.
+Write them in the language of the visitor's question. Keep each very short so it fits one line on a tiny screen: at most 11 Chinese/Japanese characters, or at most 28 English characters including spaces (for example "How does TiDB fail over?"). Phrase them as the visitor would ask.
 Output only a JSON array of 3 strings."""

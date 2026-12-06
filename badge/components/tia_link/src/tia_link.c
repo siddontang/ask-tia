@@ -51,7 +51,7 @@ static const char *TAG = "tia_link";
 #define OUT_PEAK         9000.0f
 #define OUT_RELEASE      0.99985f
 
-typedef enum { CMD_OPEN, CMD_CLOSE, CMD_NET, CMD_TALK, CMD_PAUSE, CMD_WS_CONNECTED, CMD_WS_LOST, CMD_SIGNED_IN, CMD_DENIED } cmd_type_t;
+typedef enum { CMD_OPEN, CMD_CLOSE, CMD_NET, CMD_TALK, CMD_ASK, CMD_PAUSE, CMD_WS_CONNECTED, CMD_WS_LOST, CMD_SIGNED_IN, CMD_DENIED } cmd_type_t;
 typedef struct { uint8_t type; uint8_t arg; uint32_t epoch; } cmd_t;
 typedef struct { uint32_t epoch; uint8_t binary; uint32_t len; char *data; } rx_item_t;
 
@@ -60,6 +60,10 @@ static SemaphoreHandle_t s_ws_lock;
 static StreamBufferHandle_t s_mic;
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static tia_link_status_t s_status;
+static char s_suggest[TIA_SUGGESTIONS][TIA_SUGGESTION_CAP]; /* guarded by s_mux */
+static int s_suggest_count;
+static uint32_t s_suggest_rev;
+static char s_ask[TIA_SUGGESTION_CAP];                    /* guarded by s_mux */
 
 /* Control task state. */
 static esp_websocket_client_handle_t s_ws;
@@ -301,6 +305,23 @@ static void handle_text(const char *text, uint32_t epoch)
         if (!s_user_last) { s_you_text[0] = 0; s_user_last = true; end_caption(); }
         append(s_you_text, v->valuestring);
         tianyi_captions_text(s_you_text, NULL, false, false);
+    } else if (strcmp(type, "suggest") == 0) {
+        const cJSON *items = cJSON_GetObjectItemCaseSensitive(json, "items");
+        char next[TIA_SUGGESTIONS][TIA_SUGGESTION_CAP] = { 0 };
+        int n = 0;
+        const cJSON *it;
+        cJSON_ArrayForEach(it, items) {
+            if (n < TIA_SUGGESTIONS && cJSON_IsString(it) && it->valuestring[0]) {
+                snprintf(next[n], TIA_SUGGESTION_CAP, "%s", it->valuestring);
+                /* Never leave half a UTF-8 character at the cut. */
+                size_t len = strlen(next[n]);
+                if (len == TIA_SUGGESTION_CAP - 1) { while (len && ((unsigned char)next[n][len - 1] & 0xc0) == 0x80) len--; if (len) len--; next[n][len] = 0; }
+                n++;
+            }
+        }
+        portENTER_CRITICAL(&s_mux);
+        memcpy(s_suggest, next, sizeof next); s_suggest_count = n; s_suggest_rev++;
+        portEXIT_CRITICAL(&s_mux);
     } else if (strcmp(type, "error") == 0) {
         ESP_LOGW(TAG, "relay error: %s", cJSON_IsString(v) ? v->valuestring : "?");
         set_error(true);
@@ -485,6 +506,26 @@ static void handle(const cmd_t *c)
     case CMD_TALK:
         if (s_signed_in && !s_paused) start_conversation();
         break;
+    case CMD_ASK: {
+        if (!s_signed_in || s_paused) break;
+        char text[TIA_SUGGESTION_CAP];
+        portENTER_CRITICAL(&s_mux); memcpy(text, s_ask, sizeof text); portEXIT_CRITICAL(&s_mux);
+        cJSON *j = cJSON_CreateObject();
+        cJSON_AddStringToObject(j, "t", "ask");
+        cJSON_AddStringToObject(j, "text", text);
+        char *out = cJSON_PrintUnformatted(j);
+        cJSON_Delete(j);
+        if (out && send_json(out, true)) {
+            set_error(false);
+            s_conversation = true; /* the relay opens one if needed */
+            if (s_audio_on) sugarat_audio_stream_flush();
+            s_user_last = false;
+            set_state(TIA_LISTENING);
+            ESP_LOGI(TAG, "asked: %s", text);
+        }
+        cJSON_free(out);
+        break;
+    }
     case CMD_PAUSE:
         s_paused = c->arg;
         if (s_paused) stop_conversation();
@@ -561,6 +602,24 @@ void tia_link_open(void) { post(CMD_OPEN, 0, 0); }
 void tia_link_close(void) { post(CMD_CLOSE, 0, 0); }
 void tia_link_talk(void) { post(CMD_TALK, 0, 0); }
 void tia_link_pause(bool paused) { post(CMD_PAUSE, paused, 0); }
+
+void tia_link_ask(const char *text)
+{
+    portENTER_CRITICAL(&s_mux);
+    snprintf(s_ask, sizeof s_ask, "%s", text ? text : "");
+    portEXIT_CRITICAL(&s_mux);
+    post(CMD_ASK, 0, 0);
+}
+
+int tia_link_suggestions(char out[TIA_SUGGESTIONS][TIA_SUGGESTION_CAP], uint32_t *revision)
+{
+    portENTER_CRITICAL(&s_mux);
+    memcpy(out, s_suggest, sizeof s_suggest);
+    const int n = s_suggest_count;
+    if (revision) *revision = s_suggest_rev;
+    portEXIT_CRITICAL(&s_mux);
+    return n;
+}
 
 void tia_link_status(tia_link_status_t *out)
 {

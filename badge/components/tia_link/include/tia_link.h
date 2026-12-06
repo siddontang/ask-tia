@@ -63,6 +63,18 @@ void tia_link_pause(bool paused);
 
 void tia_link_status(tia_link_status_t *out);
 
+#define TIA_SUGGESTIONS    3
+#define TIA_SUGGESTION_CAP 96
+
+/** Ask a question as if spoken (a tapped suggestion). Starts a conversation if none is open. */
+void tia_link_ask(const char *text);
+
+/**
+ * Copy the questions the relay currently suggests. Returns how many (0..TIA_SUGGESTIONS);
+ * *revision changes whenever a new set arrives.
+ */
+int tia_link_suggestions(char out[TIA_SUGGESTIONS][TIA_SUGGESTION_CAP], uint32_t *revision);
+
 #ifdef __cplusplus
 }
 #endif
