@@ -5,7 +5,7 @@ Companion voice (a designed voice raised ~3 semitones with ffmpeg asetrate), the
 with the formants moving along (reads younger and lighter), lifts the presence band and evens the level.
 
 Pitch: WSOLA time-stretch by r = 2^(st/12), then resample by 1/r: same duration, everything r times
-higher. Streaming, about 60 ms of delay. TIA_PITCH_ST (default 4) sets the shift; 0 = no shift.
+higher. Streaming, about 60 ms of delay. TIA_PITCH_ST (default 0) sets the shift; 0 = no shift.
 """
 import os
 import numpy as np
@@ -72,7 +72,7 @@ class PitchShifter:
 
 class VoiceFX:
     def __init__(self, semitones=None):
-        st = float(os.environ.get("TIA_PITCH_ST", "4") if semitones is None else semitones)
+        st = float(os.environ.get("TIA_PITCH_ST", "0") if semitones is None else semitones)
         self.shift = PitchShifter(st) if st else None
         self.board = Pedalboard([
             HighpassFilter(cutoff_frequency_hz=120),
